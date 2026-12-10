@@ -1,0 +1,725 @@
+{
+  "version": "1.0",
+  "items": [
+    {
+      "canonicalId": "HGB",
+      "standardName": "血红蛋白",
+      "aliases": ["血红蛋白", "HGB", "Hb", "血色素", "血红蛋白浓度"],
+      "unit": "g/L",
+      "category": "血常规",
+      "ranges": [
+        { "gender": "male", "ageMin": 0, "ageMax": 120, "low": 130, "high": 175 },
+        { "gender": "female", "ageMin": 0, "ageMax": 120, "low": 115, "high": 150 }
+      ],
+      "redFlagLow": 90,
+      "redFlagHigh": 200
+    },
+    {
+      "canonicalId": "RBC",
+      "standardName": "红细胞计数",
+      "aliases": ["红细胞计数", "RBC", "红细胞", "红血球"],
+      "unit": "×10^12/L",
+      "category": "血常规",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 3.8, "high": 5.8 }
+      ],
+      "redFlagLow": 2.5,
+      "redFlagHigh": 6.5
+    },
+    {
+      "canonicalId": "HCT",
+      "standardName": "红细胞压积",
+      "aliases": ["红细胞压积", "HCT", "血细胞比容", "红细胞比容"],
+      "unit": "%",
+      "category": "血常规",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 35, "high": 50 }
+      ],
+      "redFlagLow": 25,
+      "redFlagHigh": 60
+    },
+    {
+      "canonicalId": "MCV",
+      "standardName": "平均红细胞体积",
+      "aliases": ["平均红细胞体积", "MCV", "红细胞平均体积"],
+      "unit": "fL",
+      "category": "血常规",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 82, "high": 100 }
+      ],
+      "redFlagLow": 70,
+      "redFlagHigh": 120
+    },
+    {
+      "canonicalId": "MCH",
+      "standardName": "平均红细胞血红蛋白量",
+      "aliases": ["平均红细胞血红蛋白量", "MCH", "平均红细胞血红蛋白含量"],
+      "unit": "pg",
+      "category": "血常规",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 27, "high": 34 }
+      ],
+      "redFlagLow": 20,
+      "redFlagHigh": 40
+    },
+    {
+      "canonicalId": "MCHC",
+      "standardName": "平均红细胞血红蛋白浓度",
+      "aliases": ["平均红细胞血红蛋白浓度", "MCHC", "红细胞平均血红蛋白浓度"],
+      "unit": "g/L",
+      "category": "血常规",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 316, "high": 354 }
+      ],
+      "redFlagLow": 280,
+      "redFlagHigh": 380
+    },
+    {
+      "canonicalId": "WBC",
+      "standardName": "白细胞计数",
+      "aliases": ["白细胞计数", "WBC", "白细胞", "白血球"],
+      "unit": "×10^9/L",
+      "category": "血常规",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 3.5, "high": 9.5 }
+      ],
+      "redFlagLow": 2.0,
+      "redFlagHigh": 20.0
+    },
+    {
+      "canonicalId": "PLT",
+      "standardName": "血小板计数",
+      "aliases": ["血小板计数", "PLT", "血小板", "血小板数"],
+      "unit": "×10^9/L",
+      "category": "血常规",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 125, "high": 350 }
+      ],
+      "redFlagLow": 50,
+      "redFlagHigh": 600
+    },
+    {
+      "canonicalId": "NEUT_PCT",
+      "standardName": "中性粒细胞百分比",
+      "aliases": ["中性粒细胞百分比", "NEUT_PCT", "NEUT%", "中性粒细胞比率"],
+      "unit": "%",
+      "category": "血常规",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 40, "high": 75 }
+      ],
+      "redFlagLow": 20,
+      "redFlagHigh": 90
+    },
+    {
+      "canonicalId": "LYMPH_PCT",
+      "standardName": "淋巴细胞百分比",
+      "aliases": ["淋巴细胞百分比", "LYMPH_PCT", "LYMPH%", "淋巴细胞比率"],
+      "unit": "%",
+      "category": "血常规",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 20, "high": 50 }
+      ],
+      "redFlagLow": 5,
+      "redFlagHigh": 80
+    },
+    {
+      "canonicalId": "MONO_PCT",
+      "standardName": "单核细胞百分比",
+      "aliases": ["单核细胞百分比", "MONO_PCT", "MONO%", "单核细胞比率"],
+      "unit": "%",
+      "category": "血常规",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 3, "high": 10 }
+      ],
+      "redFlagHigh": 20
+    },
+    {
+      "canonicalId": "EOS_PCT",
+      "standardName": "嗜酸性粒细胞百分比",
+      "aliases": ["嗜酸性粒细胞百分比", "EOS_PCT", "EOS%", "嗜酸粒细胞比率"],
+      "unit": "%",
+      "category": "血常规",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 0.4, "high": 8 }
+      ],
+      "redFlagHigh": 20
+    },
+    {
+      "canonicalId": "GLU",
+      "standardName": "空腹血糖",
+      "aliases": ["空腹血糖", "GLU", "FBG", "血糖", "葡萄糖"],
+      "unit": "mmol/L",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 3.9, "high": 6.1 }
+      ],
+      "redFlagLow": 2.8,
+      "redFlagHigh": 11.1
+    },
+    {
+      "canonicalId": "HBA1C",
+      "standardName": "糖化血红蛋白",
+      "aliases": ["糖化血红蛋白", "HBA1C", "A1C", "糖化", "糖化血红蛋白A1c"],
+      "unit": "%",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 4.0, "high": 6.0 }
+      ],
+      "redFlagHigh": 9.0
+    },
+    {
+      "canonicalId": "UA",
+      "standardName": "尿酸",
+      "aliases": ["尿酸", "UA", "血尿酸", "URIC"],
+      "unit": "μmol/L",
+      "category": "生化",
+      "ranges": [
+        { "gender": "male", "ageMin": 0, "ageMax": 120, "low": 208, "high": 428 },
+        { "gender": "female", "ageMin": 0, "ageMax": 120, "low": 155, "high": 357 }
+      ],
+      "redFlagHigh": 600
+    },
+    {
+      "canonicalId": "CREA",
+      "standardName": "肌酐",
+      "aliases": ["肌酐", "CREA", "Cr", "血肌酐", "SCr"],
+      "unit": "μmol/L",
+      "category": "生化",
+      "ranges": [
+        { "gender": "male", "ageMin": 0, "ageMax": 120, "low": 57, "high": 97 },
+        { "gender": "female", "ageMin": 0, "ageMax": 120, "low": 41, "high": 73 }
+      ],
+      "redFlagHigh": 133
+    },
+    {
+      "canonicalId": "BUN",
+      "standardName": "尿素",
+      "aliases": ["尿素", "BUN", "尿素氮", "UREA"],
+      "unit": "mmol/L",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 3.1, "high": 8.0 }
+      ],
+      "redFlagHigh": 20
+    },
+    {
+      "canonicalId": "EGFR",
+      "standardName": "估算肾小球滤过率",
+      "aliases": ["估算肾小球滤过率", "EGFR", "GFR", "肾小球滤过率"],
+      "unit": "mL/min/1.73m²",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 90, "high": 120 }
+      ],
+      "redFlagLow": 60
+    },
+    {
+      "canonicalId": "CYSC",
+      "standardName": "胱抑素C",
+      "aliases": ["胱抑素C", "CYSC", "Cystatin C", "胱抑素"],
+      "unit": "mg/L",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 0.51, "high": 1.09 }
+      ],
+      "redFlagHigh": 1.5
+    },
+    {
+      "canonicalId": "ALT",
+      "standardName": "丙氨酸氨基转移酶",
+      "aliases": ["丙氨酸氨基转移酶", "ALT", "谷丙转氨酶", "GPT"],
+      "unit": "U/L",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 7, "high": 40 }
+      ],
+      "redFlagHigh": 200
+    },
+    {
+      "canonicalId": "AST",
+      "standardName": "天冬氨酸氨基转移酶",
+      "aliases": ["天冬氨酸氨基转移酶", "AST", "谷草转氨酶", "GOT"],
+      "unit": "U/L",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 13, "high": 35 }
+      ],
+      "redFlagHigh": 200
+    },
+    {
+      "canonicalId": "GGT",
+      "standardName": "γ-谷氨酰转移酶",
+      "aliases": ["γ-谷氨酰转移酶", "GGT", "谷氨酰转肽酶", "γ-GT"],
+      "unit": "U/L",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 7, "high": 60 }
+      ],
+      "redFlagHigh": 200
+    },
+    {
+      "canonicalId": "ALP",
+      "standardName": "碱性磷酸酶",
+      "aliases": ["碱性磷酸酶", "ALP", "AKP"],
+      "unit": "U/L",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 45, "high": 125 }
+      ],
+      "redFlagHigh": 300
+    },
+    {
+      "canonicalId": "TBIL",
+      "standardName": "总胆红素",
+      "aliases": ["总胆红素", "TBIL", "T-BIL", "胆红素"],
+      "unit": "μmol/L",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 3.4, "high": 20.5 }
+      ],
+      "redFlagHigh": 170
+    },
+    {
+      "canonicalId": "DBIL",
+      "standardName": "直接胆红素",
+      "aliases": ["直接胆红素", "DBIL", "D-BIL", "结合胆红素"],
+      "unit": "μmol/L",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 0, "high": 6.8 }
+      ],
+      "redFlagHigh": 50
+    },
+    {
+      "canonicalId": "ALB",
+      "standardName": "白蛋白",
+      "aliases": ["白蛋白", "ALB", "血清白蛋白"],
+      "unit": "g/L",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 40, "high": 55 }
+      ],
+      "redFlagLow": 25
+    },
+    {
+      "canonicalId": "TP",
+      "standardName": "总蛋白",
+      "aliases": ["总蛋白", "TP", "血清总蛋白"],
+      "unit": "g/L",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 65, "high": 85 }
+      ],
+      "redFlagLow": 45
+    },
+    {
+      "canonicalId": "GLB",
+      "standardName": "球蛋白",
+      "aliases": ["球蛋白", "GLB", "GLO", "血清球蛋白"],
+      "unit": "g/L",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 20, "high": 40 }
+      ],
+      "redFlagHigh": 50
+    },
+    {
+      "canonicalId": "CK",
+      "standardName": "肌酸激酶",
+      "aliases": ["肌酸激酶", "CK", "CPK"],
+      "unit": "U/L",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 40, "high": 310 }
+      ],
+      "redFlagHigh": 1000
+    },
+    {
+      "canonicalId": "LDH",
+      "standardName": "乳酸脱氢酶",
+      "aliases": ["乳酸脱氢酶", "LDH", "LD"],
+      "unit": "U/L",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 120, "high": 250 }
+      ],
+      "redFlagHigh": 500
+    },
+    {
+      "canonicalId": "K",
+      "standardName": "钾",
+      "aliases": ["钾", "K", "血钾", "K+"],
+      "unit": "mmol/L",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 3.5, "high": 5.3 }
+      ],
+      "redFlagLow": 2.5,
+      "redFlagHigh": 6.0
+    },
+    {
+      "canonicalId": "NA",
+      "standardName": "钠",
+      "aliases": ["钠", "NA", "血钠", "Na+"],
+      "unit": "mmol/L",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 137, "high": 147 }
+      ],
+      "redFlagLow": 120,
+      "redFlagHigh": 160
+    },
+    {
+      "canonicalId": "CL",
+      "standardName": "氯",
+      "aliases": ["氯", "CL", "血氯", "Cl-"],
+      "unit": "mmol/L",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 99, "high": 110 }
+      ],
+      "redFlagLow": 80,
+      "redFlagHigh": 125
+    },
+    {
+      "canonicalId": "CA",
+      "standardName": "钙",
+      "aliases": ["钙", "CA", "血钙", "总钙"],
+      "unit": "mmol/L",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 2.11, "high": 2.52 }
+      ],
+      "redFlagLow": 1.6,
+      "redFlagHigh": 3.5
+    },
+    {
+      "canonicalId": "P",
+      "standardName": "磷",
+      "aliases": ["磷", "P", "血磷", "无机磷"],
+      "unit": "mmol/L",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 0.85, "high": 1.51 }
+      ],
+      "redFlagLow": 0.4,
+      "redFlagHigh": 2.0
+    },
+    {
+      "canonicalId": "MG",
+      "standardName": "镁",
+      "aliases": ["镁", "MG", "血镁"],
+      "unit": "mmol/L",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 0.75, "high": 1.02 }
+      ],
+      "redFlagLow": 0.4,
+      "redFlagHigh": 2.0
+    },
+    {
+      "canonicalId": "INS",
+      "standardName": "胰岛素",
+      "aliases": ["胰岛素", "INS", "空腹胰岛素"],
+      "unit": "mIU/L",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 2.6, "high": 24.9 }
+      ],
+      "redFlagHigh": 100
+    },
+    {
+      "canonicalId": "C_PEP",
+      "standardName": "C肽",
+      "aliases": ["C肽", "C_PEP", "C-Peptide", "C-肽"],
+      "unit": "ng/mL",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 0.8, "high": 4.2 }
+      ],
+      "redFlagLow": 0.3
+    },
+    {
+      "canonicalId": "25_OH_VD",
+      "standardName": "25羟维生素D",
+      "aliases": ["25羟维生素D", "25_OH_VD", "25-OH-VD", "维生素D", "25羟基维生素D"],
+      "unit": "ng/mL",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 30, "high": 100 }
+      ],
+      "redFlagLow": 10
+    },
+    {
+      "canonicalId": "FER",
+      "standardName": "铁蛋白",
+      "aliases": ["铁蛋白", "FER", "血清铁蛋白", "Ferritin"],
+      "unit": "ng/mL",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 15, "high": 400 }
+      ],
+      "redFlagLow": 10,
+      "redFlagHigh": 1000
+    },
+    {
+      "canonicalId": "FE",
+      "standardName": "血清铁",
+      "aliases": ["血清铁", "FE", "SI", "铁"],
+      "unit": "μmol/L",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 9, "high": 30 }
+      ],
+      "redFlagLow": 5
+    },
+    {
+      "canonicalId": "VB12",
+      "standardName": "维生素B12",
+      "aliases": ["维生素B12", "VB12", "VitB12", "钴胺素"],
+      "unit": "pg/mL",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 200, "high": 900 }
+      ],
+      "redFlagLow": 100
+    },
+    {
+      "canonicalId": "FOLATE",
+      "standardName": "叶酸",
+      "aliases": ["叶酸", "FOLATE", "FA", "血清叶酸"],
+      "unit": "ng/mL",
+      "category": "生化",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 3.1, "high": 20 }
+      ],
+      "redFlagLow": 1.5
+    },
+    {
+      "canonicalId": "TC",
+      "standardName": "总胆固醇",
+      "aliases": ["总胆固醇", "TC", "CHOL", "胆固醇"],
+      "unit": "mmol/L",
+      "category": "血脂",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 0, "high": 5.2 }
+      ],
+      "redFlagHigh": 7.2
+    },
+    {
+      "canonicalId": "TG",
+      "standardName": "甘油三酯",
+      "aliases": ["甘油三酯", "TG", "三酰甘油", "TRIG"],
+      "unit": "mmol/L",
+      "category": "血脂",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 0, "high": 1.7 }
+      ],
+      "redFlagHigh": 5.6
+    },
+    {
+      "canonicalId": "HDL_C",
+      "standardName": "高密度脂蛋白胆固醇",
+      "aliases": ["高密度脂蛋白胆固醇", "HDL_C", "HDL-C", "HDL", "高密度脂蛋白"],
+      "unit": "mmol/L",
+      "category": "血脂",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 1.0, "high": 2.5 }
+      ],
+      "redFlagLow": 0.5
+    },
+    {
+      "canonicalId": "LDL_C",
+      "standardName": "低密度脂蛋白胆固醇",
+      "aliases": ["低密度脂蛋白胆固醇", "LDL_C", "LDL-C", "LDL", "低密度脂蛋白"],
+      "unit": "mmol/L",
+      "category": "血脂",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 0, "high": 3.4 }
+      ],
+      "redFlagHigh": 4.9
+    },
+    {
+      "canonicalId": "TSH",
+      "standardName": "促甲状腺激素",
+      "aliases": ["促甲状腺激素", "TSH", "促甲状腺素"],
+      "unit": "mIU/L",
+      "category": "甲状腺",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 0.27, "high": 4.2 }
+      ],
+      "redFlagLow": 0.01,
+      "redFlagHigh": 10
+    },
+    {
+      "canonicalId": "FT3",
+      "standardName": "游离三碘甲状腺原氨酸",
+      "aliases": ["游离三碘甲状腺原氨酸", "FT3", "游离T3"],
+      "unit": "pmol/L",
+      "category": "甲状腺",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 3.1, "high": 6.8 }
+      ],
+      "redFlagLow": 1.5,
+      "redFlagHigh": 20
+    },
+    {
+      "canonicalId": "FT4",
+      "standardName": "游离甲状腺素",
+      "aliases": ["游离甲状腺素", "FT4", "游离T4"],
+      "unit": "pmol/L",
+      "category": "甲状腺",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 12, "high": 22 }
+      ],
+      "redFlagLow": 5,
+      "redFlagHigh": 40
+    },
+    {
+      "canonicalId": "TPOAB",
+      "standardName": "甲状腺过氧化物酶抗体",
+      "aliases": ["甲状腺过氧化物酶抗体", "TPOAB", "TPO-Ab", "抗甲状腺过氧化物酶抗体"],
+      "unit": "IU/mL",
+      "category": "甲状腺",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 0, "high": 34 }
+      ],
+      "redFlagHigh": 200
+    },
+    {
+      "canonicalId": "CRP",
+      "standardName": "C反应蛋白",
+      "aliases": ["C反应蛋白", "CRP", "C-反应蛋白"],
+      "unit": "mg/L",
+      "category": "炎症",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 0, "high": 10 }
+      ],
+      "redFlagHigh": 50
+    },
+    {
+      "canonicalId": "HS_CRP",
+      "standardName": "超敏C反应蛋白",
+      "aliases": ["超敏C反应蛋白", "HS_CRP", "hs-CRP", "超敏CRP"],
+      "unit": "mg/L",
+      "category": "炎症",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 0, "high": 3 }
+      ],
+      "redFlagHigh": 10
+    },
+    {
+      "canonicalId": "ESR",
+      "standardName": "红细胞沉降率",
+      "aliases": ["红细胞沉降率", "ESR", "血沉"],
+      "unit": "mm/h",
+      "category": "炎症",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 0, "high": 20 }
+      ],
+      "redFlagHigh": 50
+    },
+    {
+      "canonicalId": "FIB",
+      "standardName": "纤维蛋白原",
+      "aliases": ["纤维蛋白原", "FIB", "凝血因子Ⅰ"],
+      "unit": "g/L",
+      "category": "凝血",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 2.0, "high": 4.0 }
+      ],
+      "redFlagLow": 1.0,
+      "redFlagHigh": 6.0
+    },
+    {
+      "canonicalId": "PT",
+      "standardName": "凝血酶原时间",
+      "aliases": ["凝血酶原时间", "PT", "凝血酶原时间测定"],
+      "unit": "s",
+      "category": "凝血",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 11, "high": 14.5 }
+      ],
+      "redFlagHigh": 20
+    },
+    {
+      "canonicalId": "APTT",
+      "standardName": "活化部分凝血活酶时间",
+      "aliases": ["活化部分凝血活酶时间", "APTT", "部分凝血活酶时间"],
+      "unit": "s",
+      "category": "凝血",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 28, "high": 43 }
+      ],
+      "redFlagHigh": 60
+    },
+    {
+      "canonicalId": "INR",
+      "standardName": "国际标准化比值",
+      "aliases": ["国际标准化比值", "INR", "国际标准化比率"],
+      "unit": "比值",
+      "category": "凝血",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 0.8, "high": 1.2 }
+      ],
+      "redFlagHigh": 3.0
+    },
+    {
+      "canonicalId": "DDIMER",
+      "standardName": "D-二聚体",
+      "aliases": ["D-二聚体", "DDIMER", "D-Dimer", "D二聚体"],
+      "unit": "mg/L",
+      "category": "凝血",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 0, "high": 0.5 }
+      ],
+      "redFlagHigh": 5.0
+    },
+    {
+      "canonicalId": "PSA",
+      "standardName": "前列腺特异性抗原",
+      "aliases": ["前列腺特异性抗原", "PSA", "总PSA", "tPSA"],
+      "unit": "ng/mL",
+      "category": "肿瘤标志物",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 0, "high": 4.0 }
+      ],
+      "redFlagHigh": 10
+    },
+    {
+      "canonicalId": "MAU",
+      "standardName": "尿微量白蛋白",
+      "aliases": ["尿微量白蛋白", "MAU", "mALB", "微量白蛋白"],
+      "unit": "mg/L",
+      "category": "尿检",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 0, "high": 30 }
+      ],
+      "redFlagHigh": 300
+    },
+    {
+      "canonicalId": "ACR",
+      "standardName": "尿白蛋白肌酐比",
+      "aliases": ["尿白蛋白肌酐比", "ACR", "UACR", "白蛋白肌酐比值"],
+      "unit": "mg/g",
+      "category": "尿检",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 0, "high": 30 }
+      ],
+      "redFlagHigh": 300
+    },
+    {
+      "canonicalId": "BMI",
+      "standardName": "体质指数",
+      "aliases": ["BMI", "体重指数", "身体质量指数", "体质量指数"],
+      "unit": "kg/m²",
+      "category": "体格",
+      "ranges": [
+        { "gender": "all", "ageMin": 0, "ageMax": 120, "low": 18.5, "high": 23.9 }
+      ],
+      "redFlagLow": 16,
+      "redFlagHigh": 35,
+      "isBmi": true
+    }
+  ]
+}

@@ -1,0 +1,165 @@
+import { db } from '../db/dexieDb';
+import type { DeterministicSnapshot } from '../types';
+
+export type CaptureDocType = 'drug_box' | 'lab_report' | 'visit_note';
+
+export interface VisionExtractResult {
+  docType: CaptureDocType;
+  confidence: number;
+  lowConfidenceFields: string[];
+  extracted: Record<string, unknown>;
+}
+
+export interface RagSnippet {
+  id: string;
+  title: string;
+  sourceName: string;
+  content: string;
+}
+
+export type AiErrorKind = 'network' | 'missing_key' | 'rate_limit' | 'server';
+
+/** 真实调用失败时抛出的显式错误（绝不静默回退演示数据）。 */
+export class AiError extends Error {
+  kind: AiErrorKind;
+
+  constructor(kind: AiErrorKind, message: string) {
+    super(message);
+    this.kind = kind;
+  }
+}
+
+const DEVICE_ID_KEY = 'medipouch_device_id';
+
+function getDeviceId(): string {
+  let id = localStorage.getItem(DEVICE_ID_KEY);
+  if (!id) {
+    id = crypto.randomUUID();
+    localStorage.setItem(DEVICE_ID_KEY, id);
+  }
+  return id;
+}
+
+async function buildHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-Device-Id': getDeviceId(),
+  };
+  const rows = await db.appSettings.bulkGet(['byokApiKey', 'byokBaseUrl', 'byokModel']);
+  const key = rows[0]?.value?.trim();
+  if (key) {
+    headers['X-BYOK-Key'] = key;
+    const baseUrl = rows[1]?.value?.trim();
+    const model = rows[2]?.value?.trim();
+    if (baseUrl) headers['X-BYOK-BaseUrl'] = baseUrl;
+    if (model) headers['X-BYOK-Model'] = model;
+  }
+  return headers;
+}
+
+async function toAiError(res: Response): Promise<AiError> {
+  let message = '';
+  try {
+    const data = (await res.json()) as { message?: string };
+    message = data.message ?? '';
+  } catch {
+    // 响应体非 JSON 时使用默认文案
+  }
+  if (res.status === 429) {
+    return new AiError(
+      'rate_limit',
+      message || '今日公网体验额度已用完，可在设置中填入个人 API Key 继续使用',
+    );
+  }
+  if (res.status === 503) {
+    return new AiError(
+      'missing_key',
+      message || '服务端未配置 AI API Key，可在设置中填入个人 API Key，或转为手动录入',
+    );
+  }
+  return new AiError('server', message || 'AI 服务暂时不可用，请稍后重试，或转为手动录入');
+}
+
+async function postProxy(payload: Record<string, unknown>): Promise<Response> {
+  let res: Response;
+  try {
+    res = await fetch('/api/ai-proxy', {
+      method: 'POST',
+      headers: await buildHeaders(),
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    throw new AiError('network', '网络连接失败，请检查网络后重试，或转为手动录入');
+  }
+  if (!res.ok) throw await toAiError(res);
+  return res;
+}
+
+/** Action 1：VLM 结构化提取（发送已遮罩压缩图）。 */
+export async function visionExtract(
+  imageBase64: string,
+  docType: 'auto' | CaptureDocType = 'auto',
+): Promise<VisionExtractResult> {
+  const res = await postProxy({ action: 'vision_extract', docType, imageBase64 });
+  return (await res.json()) as VisionExtractResult;
+}
+
+export interface ChatStreamOptions {
+  mode: 'snapshot_explain' | 'rag_qa';
+  userQuery: string;
+  snapshot: DeterministicSnapshot;
+  ragSnippets: RagSnippet[];
+  onDelta: (text: string) => void;
+  signal?: AbortSignal;
+}
+
+/** Action 2：SSE 流式解读 / RAG 问答（data: {"delta"} 帧，[DONE] 结束）。 */
+export async function chatStream(options: ChatStreamOptions): Promise<void> {
+  let res: Response;
+  try {
+    res = await fetch('/api/ai-proxy', {
+      method: 'POST',
+      headers: await buildHeaders(),
+      body: JSON.stringify({
+        action: 'chat_stream',
+        mode: options.mode,
+        userQuery: options.userQuery,
+        snapshot: options.snapshot,
+        ragSnippets: options.ragSnippets,
+      }),
+      signal: options.signal,
+    });
+  } catch (err) {
+    if (options.signal?.aborted) return;
+    throw new AiError('network', '网络连接失败，请检查网络后重试');
+  }
+  if (!res.ok) throw await toAiError(res);
+  if (!res.body) throw new AiError('server', 'AI 服务未返回流式内容，请重试');
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let sepIndex = buffer.indexOf('\n\n');
+    while (sepIndex >= 0) {
+      const frame = buffer.slice(0, sepIndex);
+      buffer = buffer.slice(sepIndex + 2);
+      sepIndex = buffer.indexOf('\n\n');
+      for (const line of frame.split('\n')) {
+        if (!line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (payload === '[DONE]') return;
+        try {
+          const parsed = JSON.parse(payload) as { delta?: string; message?: string };
+          if (parsed.delta) options.onDelta(parsed.delta);
+          else if (parsed.message) throw new AiError('server', parsed.message);
+        } catch (err) {
+          if (err instanceof AiError) throw err;
+        }
+      }
+    }
+  }
+}

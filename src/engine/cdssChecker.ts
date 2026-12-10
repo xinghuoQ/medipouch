@@ -1,0 +1,144 @@
+import drugDb from '../data/drugRulesDb.json';
+import type { AlertSeverity, MedicationRecord, SafetyAlert } from '../types';
+
+export interface DrugEntry {
+  id: string;
+  genericName: string;
+  brandNames: string[];
+  activeIngredients: string[];
+  allergyClass: string | null;
+}
+
+export interface DdiPair {
+  id: string;
+  ingredientA: string;
+  ingredientB: string;
+  severity: AlertSeverity;
+  riskText: string;
+}
+
+export interface CandidateMedication {
+  brandName: string;
+  genericName?: string;
+  activeIngredients?: string[];
+  allergyClass?: string;
+}
+
+const drugs = (drugDb as { drugs: DrugEntry[] }).drugs;
+const ddiPairs = (drugDb as { ddiPairs: DdiPair[] }).ddiPairs;
+
+/** 按商品名 / 通用名 / 活性成分查药品规则库。 */
+export function resolveDrugEntry(name: string): DrugEntry | undefined {
+  const key = name.trim().toLowerCase();
+  if (!key) return undefined;
+  return drugs.find(
+    (drug) =>
+      drug.genericName.toLowerCase() === key ||
+      drug.brandNames.some((brand) => brand.toLowerCase() === key) ||
+      drug.activeIngredients.some((ingredient) => ingredient.toLowerCase() === key),
+  );
+}
+
+function findDdi(a: string, b: string): DdiPair | undefined {
+  return ddiPairs.find(
+    (pair) =>
+      (pair.ingredientA === a && pair.ingredientB === b) ||
+      (pair.ingredientA === b && pair.ingredientB === a),
+  );
+}
+
+/**
+ * 确定性用药安全检查（候选药 vs 在用药 + 过敏史）：
+ * - duplicate_ingredient（critical）：活性成分重叠，与商品名无关；
+ * - ddi（critical | warning）：匹配规则库 DDI 对（无序）；
+ * - allergy（critical）：候选药过敏类别命中成员过敏史。
+ */
+export function checkMedicationSafety(
+  candidate: CandidateMedication,
+  activeMeds: MedicationRecord[],
+  memberAllergies: string[],
+): SafetyAlert[] {
+  const entry =
+    resolveDrugEntry(candidate.brandName) ??
+    (candidate.genericName ? resolveDrugEntry(candidate.genericName) : undefined);
+  const ingredients = candidate.activeIngredients?.length
+    ? candidate.activeIngredients
+    : (entry?.activeIngredients ?? []);
+  const allergyClass = candidate.allergyClass ?? entry?.allergyClass ?? undefined;
+  const candidateLabel =
+    candidate.brandName || candidate.genericName || entry?.genericName || '新药';
+
+  const alerts: SafetyAlert[] = [];
+
+  if (allergyClass && memberAllergies.includes(allergyClass)) {
+    alerts.push({
+      type: 'allergy',
+      severity: 'critical',
+      title: `过敏冲突：${allergyClass}`,
+      detail: `该成员已记录「${allergyClass}」过敏，${candidateLabel} 属于此类药物，禁止使用，请立即咨询医生。`,
+      conflictingDrugNames: [candidateLabel],
+      matchedIngredientOrClass: allergyClass,
+    });
+  }
+
+  for (const med of activeMeds) {
+    if (!med.isActive) continue;
+
+    for (const ingredient of ingredients) {
+      if (med.activeIngredients.includes(ingredient)) {
+        alerts.push({
+          type: 'duplicate_ingredient',
+          severity: 'critical',
+          title: `重复成分：${ingredient}`,
+          detail: `${candidateLabel} 与正在服用的 ${med.brandName}（${med.genericName}）均含「${ingredient}」，重复使用可能导致过量，请先咨询医生或药师。`,
+          conflictingDrugNames: [candidateLabel, med.brandName],
+          matchedIngredientOrClass: ingredient,
+        });
+      }
+    }
+
+    for (const a of ingredients) {
+      for (const b of med.activeIngredients) {
+        if (a === b) continue;
+        const pair = findDdi(a, b);
+        if (pair) {
+          alerts.push({
+            type: 'ddi',
+            severity: pair.severity,
+            title: `药物相互作用：${a} + ${b}`,
+            detail: pair.riskText,
+            conflictingDrugNames: [candidateLabel, med.brandName],
+            matchedIngredientOrClass: `${a}+${b}`,
+          });
+        }
+      }
+    }
+  }
+
+  return alerts;
+}
+
+/** 检查成员全部在用药之间的相互作用 / 重复成分，以及每种药的过敏冲突（去重）。 */
+export function checkActiveMedications(
+  meds: MedicationRecord[],
+  memberAllergies: string[],
+): SafetyAlert[] {
+  const active = meds.filter((med) => med.isActive);
+  const alerts: SafetyAlert[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < active.length; i += 1) {
+    const rest = active.slice(i + 1);
+    for (const alert of checkMedicationSafety(active[i], rest, memberAllergies)) {
+      const key = [
+        alert.type,
+        [...alert.conflictingDrugNames].sort().join('|'),
+        alert.matchedIngredientOrClass,
+      ].join('::');
+      if (!seen.has(key)) {
+        seen.add(key);
+        alerts.push(alert);
+      }
+    }
+  }
+  return alerts;
+}

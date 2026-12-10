@@ -1,0 +1,379 @@
+/**
+ * M5 · 无状态 AI 代理（Vercel Edge / Cloudflare Workers 兼容，仅用 Web 标准 API）。
+ * - action=vision_extract：VLM 严格 JSON 结构化提取
+ * - action=chat_stream：LLM SSE 流式解读 / RAG 问答
+ * - 限流：每设备 10 次/日 + 全局 200 次/日（BYOK 头直通免限流）
+ * - 零 PHI 落盘：请求体仅在内存中转发，不写任何存储。
+ */
+
+type ProxyEnv = Record<string, string | undefined>;
+
+interface UpstreamConfig {
+  apiKey: string;
+  baseUrl: string;
+  vlmModel: string;
+  chatModel: string;
+}
+
+interface ByokConfig {
+  key: string;
+  baseUrl?: string;
+  model?: string;
+}
+
+const DEVICE_DAILY_CAP = 10;
+const GLOBAL_DAILY_CAP = 200;
+const RATE_LIMIT_MESSAGE =
+  '今日公网体验额度已用完，可在设置中填入个人 API Key 继续使用';
+
+/** 内存级限流计数（单 isolate 内有效；无状态、不落盘）。 */
+const deviceCounters = new Map<string, { day: string; count: number }>();
+let globalCounter = { day: '', count: 0 };
+
+function today(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function checkRateLimit(deviceId: string): boolean {
+  const day = today();
+  if (globalCounter.day !== day) globalCounter = { day, count: 0 };
+  if (globalCounter.count >= GLOBAL_DAILY_CAP) return false;
+  let device = deviceCounters.get(deviceId);
+  if (!device || device.day !== day) {
+    device = { day, count: 0 };
+    deviceCounters.set(deviceId, device);
+  }
+  if (device.count >= DEVICE_DAILY_CAP) return false;
+  device.count += 1;
+  globalCounter.count += 1;
+  return true;
+}
+
+function resolveEnv(env?: ProxyEnv): ProxyEnv {
+  if (env && Object.keys(env).length > 0) return env;
+  const proc = (globalThis as { process?: { env?: ProxyEnv } }).process;
+  return proc?.env ?? {};
+}
+
+function resolveUpstream(env: ProxyEnv, byok: ByokConfig | null): UpstreamConfig | null {
+  if (byok?.key) {
+    const baseUrl = (byok.baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
+    const model = byok.model || 'gpt-4o-mini';
+    return { apiKey: byok.key, baseUrl, vlmModel: model, chatModel: model };
+  }
+  if (env.DOUBAO_API_KEY) {
+    const baseUrl = (env.DOUBAO_BASE_URL || 'https://ark.cn-beijing.volces.com/api/v3').replace(/\/+$/, '');
+    const model = env.DOUBAO_MODEL || 'doubao-1-5-vision-pro-32k-250115';
+    return {
+      apiKey: env.DOUBAO_API_KEY,
+      baseUrl,
+      vlmModel: env.DOUBAO_VLM_MODEL || model,
+      chatModel: env.DOUBAO_CHAT_MODEL || model,
+    };
+  }
+  if (env.OPENAI_API_KEY) {
+    const baseUrl = (env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
+    const model = env.OPENAI_MODEL || 'gpt-4o-mini';
+    return { apiKey: env.OPENAI_API_KEY, baseUrl, vlmModel: model, chatModel: model };
+  }
+  return null;
+}
+
+function jsonResponse(status: number, body: Record<string, unknown>): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+  });
+}
+
+const VISION_SYSTEM_PROMPT = `你是医疗单据结构化提取引擎。识别图片类型并只输出严格 JSON（不要 markdown、不要解释文字）。
+输出格式：
+{"docType":"drug_box"|"lab_report"|"visit_note","confidence":0到1的小数,"lowConfidenceFields":["字段路径"],"extracted":{...}}
+
+extracted 按 docType 使用以下字段：
+- drug_box（药盒/药品包装）: {"brandName":"商品名","genericName":"通用名","activeIngredients":["活性成分"],"dosage":"如 5mg 每次1片","frequency":"如 每日1次 早餐后","allergyClass":"过敏类别（如 青霉素类），无法确定则 null"}
+- lab_report（化验/体检报告）: {"testDate":"YYYY-MM-DD","hospital":"医院名","title":"报告标题","items":[{"rawName":"项目原始名称","value":数值,"unit":"单位","refLow":参考下限数值,"refHigh":参考上限数值}]}
+- visit_note（门诊病历/处方）: {"visitDate":"YYYY-MM-DD","hospital":"医院名","department":"科室","chiefComplaint":"主诉","presentIllness":"现病史","diagnosis":"诊断","doctorAdvice":"医嘱"}
+
+硬性规则：
+1. 读不清、被遮挡或不存在的字段一律置 null（数值字段也置 null），并把字段路径加入 lowConfidenceFields（数组元素用 items[0].value 形式）。
+2. 严禁编造数值、日期、药名；只提取图片上真实可见的内容。
+3. 姓名、证件号、就诊号等隐私字段不要提取。
+4. confidence 表示整体识别置信度；任何字段模糊都会降低置信度。`;
+
+interface VisionResult {
+  docType: 'drug_box' | 'lab_report' | 'visit_note';
+  confidence: number;
+  lowConfidenceFields: string[];
+  extracted: Record<string, unknown>;
+}
+
+function parseVisionJson(raw: string, requestedDocType: string): VisionResult | null {
+  let text = raw.trim();
+  const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/);
+  if (fence) text = fence[1].trim();
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null) return null;
+  const obj = parsed as Record<string, unknown>;
+  const validTypes = ['drug_box', 'lab_report', 'visit_note'];
+  const docType = validTypes.includes(String(obj.docType))
+    ? (obj.docType as VisionResult['docType'])
+    : requestedDocType !== 'auto' && validTypes.includes(requestedDocType)
+      ? (requestedDocType as VisionResult['docType'])
+      : null;
+  if (!docType) return null;
+  const extracted =
+    typeof obj.extracted === 'object' && obj.extracted !== null
+      ? (obj.extracted as Record<string, unknown>)
+      : {};
+  return {
+    docType,
+    confidence: typeof obj.confidence === 'number' ? obj.confidence : 0,
+    lowConfidenceFields: Array.isArray(obj.lowConfidenceFields)
+      ? obj.lowConfidenceFields.filter((k): k is string => typeof k === 'string')
+      : [],
+    extracted,
+  };
+}
+
+async function handleVisionExtract(
+  body: Record<string, unknown>,
+  config: UpstreamConfig,
+): Promise<Response> {
+  const imageBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64 : '';
+  if (!imageBase64) {
+    return jsonResponse(400, { error: 'BAD_REQUEST', message: '缺少图片数据' });
+  }
+  const docType = ['auto', 'drug_box', 'lab_report', 'visit_note'].includes(String(body.docType))
+    ? String(body.docType)
+    : 'auto';
+  const imageUrl = imageBase64.startsWith('data:')
+    ? imageBase64
+    : `data:image/jpeg;base64,${imageBase64}`;
+
+  let upstream: Response;
+  try {
+    upstream = await fetch(`${config.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: config.vlmModel,
+        temperature: 0,
+        max_tokens: 2048,
+        messages: [
+          { role: 'system', content: VISION_SYSTEM_PROMPT },
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: `请识别这张单据（docType 提示：${docType}），按系统要求输出严格 JSON。`,
+              },
+              { type: 'image_url', image_url: { url: imageUrl } },
+            ],
+          },
+        ],
+      }),
+    });
+  } catch {
+    return jsonResponse(502, {
+      error: 'UPSTREAM_NETWORK',
+      message: '无法连接 AI 服务，请检查网络后重试，或转为手动录入',
+    });
+  }
+
+  if (!upstream.ok) {
+    return jsonResponse(502, {
+      error: 'UPSTREAM_ERROR',
+      message: `AI 服务返回错误（${upstream.status}），请稍后重试或转为手动录入`,
+    });
+  }
+
+  const data = (await upstream.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const content = data.choices?.[0]?.message?.content ?? '';
+  const result = parseVisionJson(content, docType);
+  if (!result) {
+    return jsonResponse(502, {
+      error: 'BAD_MODEL_OUTPUT',
+      message: '识别结果格式异常，请重试或转为手动录入',
+    });
+  }
+  return jsonResponse(200, result as unknown as Record<string, unknown>);
+}
+
+const CHAT_SYSTEM_PROMPT = `你是「家医袋」健康信息整理助手。仅作健康信息整理与科普，不构成临床诊断或处方建议。
+硬性规则：
+1. 提供的 DeterministicSnapshot JSON 是唯一事实来源：所有数值、参考区间、正常/异常判定、趋势预警、用药安全警报均已在本地确定性计算完成。你只能转述与解释，严禁新增、修改或编造任何数值与判定。
+2. status 为 unknown 的指标没有参考区间，不得给出正常/异常判断。
+3. 回答使用简体中文，通俗、面向家属；涉及风险时提醒咨询医生或药师。
+4. mode=snapshot_explain：用通俗语言解释快照中的异常指标、趋势预警与用药安全警报，最后给出「下次复诊建议问医生的 3 个具体问题」。
+5. mode=rag_qa：仅依据提供的指南片段（白名单）回答，引用来源名称与标题；片段不足以回答时明确说明「白名单指南未覆盖该问题」，不要凭记忆编造指南内容。`;
+
+async function handleChatStream(
+  body: Record<string, unknown>,
+  config: UpstreamConfig,
+): Promise<Response> {
+  const mode = body.mode === 'rag_qa' ? 'rag_qa' : 'snapshot_explain';
+  const userQuery = typeof body.userQuery === 'string' ? body.userQuery : '';
+  const snapshot = body.snapshot ?? null;
+  const ragSnippets = Array.isArray(body.ragSnippets) ? body.ragSnippets : [];
+
+  const userContent = [
+    `mode: ${mode}`,
+    `用户问题: ${userQuery || '请解读当前档案袋'}`,
+    `DeterministicSnapshot（唯一事实来源）:\n${JSON.stringify(snapshot)}`,
+    `白名单指南片段:\n${JSON.stringify(ragSnippets)}`,
+  ].join('\n\n');
+
+  let upstream: Response;
+  try {
+    upstream = await fetch(`${config.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: config.chatModel,
+        stream: true,
+        temperature: 0.3,
+        max_tokens: 1500,
+        messages: [
+          { role: 'system', content: CHAT_SYSTEM_PROMPT },
+          { role: 'user', content: userContent },
+        ],
+      }),
+    });
+  } catch {
+    return jsonResponse(502, {
+      error: 'UPSTREAM_NETWORK',
+      message: '无法连接 AI 服务，请检查网络后重试',
+    });
+  }
+
+  if (!upstream.ok || !upstream.body) {
+    return jsonResponse(502, {
+      error: 'UPSTREAM_ERROR',
+      message: `AI 服务返回错误（${upstream.status}），请稍后重试`,
+    });
+  }
+
+  const upstreamBody = upstream.body;
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const reader = upstreamBody.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      const emitDone = () => controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let newlineIndex = buffer.indexOf('\n');
+          while (newlineIndex >= 0) {
+            const line = buffer.slice(0, newlineIndex).trim();
+            buffer = buffer.slice(newlineIndex + 1);
+            newlineIndex = buffer.indexOf('\n');
+            if (!line.startsWith('data:')) continue;
+            const payload = line.slice(5).trim();
+            if (payload === '[DONE]') {
+              emitDone();
+              controller.close();
+              return;
+            }
+            try {
+              const parsed = JSON.parse(payload) as {
+                choices?: Array<{ delta?: { content?: string } }>;
+              };
+              const delta = parsed.choices?.[0]?.delta?.content;
+              if (delta) {
+                controller.enqueue(encoder.encode(`data: ${JSON.stringify({ delta })}\n\n`));
+              }
+            } catch {
+              // 忽略上游心跳 / 非 JSON 行
+            }
+          }
+        }
+        emitDone();
+        controller.close();
+      } catch {
+        controller.enqueue(
+          encoder.encode(
+            `data: ${JSON.stringify({ error: 'STREAM_INTERRUPTED', message: '连接中断，内容可能不完整，请重试' })}\n\n`,
+          ),
+        );
+        emitDone();
+        controller.close();
+      }
+    },
+  });
+
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'X-Accel-Buffering': 'no',
+    },
+  });
+}
+
+export async function handleRequest(request: Request, env?: ProxyEnv): Promise<Response> {
+  if (request.method !== 'POST') {
+    return jsonResponse(405, { error: 'METHOD_NOT_ALLOWED', message: '仅支持 POST' });
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    body = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return jsonResponse(400, { error: 'BAD_REQUEST', message: '请求体必须是 JSON' });
+  }
+
+  const byokKey = request.headers.get('X-BYOK-Key')?.trim();
+  const byok: ByokConfig | null = byokKey
+    ? {
+        key: byokKey,
+        baseUrl: request.headers.get('X-BYOK-BaseUrl')?.trim() || undefined,
+        model: request.headers.get('X-BYOK-Model')?.trim() || undefined,
+      }
+    : null;
+
+  if (!byok) {
+    const deviceId = request.headers.get('X-Device-Id')?.trim() || 'anonymous';
+    if (!checkRateLimit(deviceId)) {
+      return jsonResponse(429, { error: 'RATE_LIMIT_EXCEEDED', message: RATE_LIMIT_MESSAGE });
+    }
+  }
+
+  const config = resolveUpstream(resolveEnv(env), byok);
+  if (!config) {
+    return jsonResponse(503, {
+      error: 'MISSING_API_KEY',
+      message: '服务端未配置 AI API Key，无法真实识别。可在设置中填入个人 API Key（BYOK），或转为手动录入',
+    });
+  }
+
+  if (body.action === 'vision_extract') return handleVisionExtract(body, config);
+  if (body.action === 'chat_stream') return handleChatStream(body, config);
+  return jsonResponse(400, { error: 'BAD_REQUEST', message: '未知 action' });
+}
+
+export default {
+  fetch: handleRequest,
+};

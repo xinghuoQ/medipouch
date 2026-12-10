@@ -1,0 +1,1472 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  FlaskConical,
+  HeartPulse,
+  ImagePlus,
+  Pencil,
+  Pill,
+  Plus,
+  Sparkles,
+  Trash2,
+  TrendingUp,
+  Volume2,
+  X,
+} from 'lucide-react';
+import {
+  CartesianGrid,
+  Line,
+  LineChart,
+  ReferenceArea,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { db } from '../db/dexieDb';
+import { speechService } from '../services/speechService';
+import {
+  evaluateLabItem,
+  getLabRefById,
+  pickRange,
+  type EvaluatedLabItem,
+} from '../engine/labEvaluator';
+import { analyzeTrend, collectSeries } from '../engine/trendAnalyzer';
+import {
+  buildDeterministicSnapshot,
+  computeMedStats,
+} from '../engine/snapshotBuilder';
+import AiAssistantDrawer from '../components/AiAssistantDrawer';
+import type {
+  LabRecord,
+  LabStatus,
+  MedicationRecord,
+  MemberPouch,
+  VisitRecord,
+} from '../types';
+
+interface PouchDetailProps {
+  member: MemberPouch;
+  elderMode: boolean;
+  onBack: () => void;
+  onOpenIce: () => void;
+}
+
+type TabKey = 'timeline' | 'labs' | 'meds';
+
+const TABS: { key: TabKey; label: string }[] = [
+  { key: 'timeline', label: '看病时间轴' },
+  { key: 'labs', label: '体检与指标' },
+  { key: 'meds', label: '在吃什么药' },
+];
+
+const SLOT_LABELS: Record<string, string> = {
+  morning: '早上',
+  noon: '中午',
+  evening: '晚上',
+  bedtime: '睡前',
+  daily: '每日',
+};
+
+const STATUS_LABELS: Record<LabStatus, string> = {
+  normal: '正常',
+  high: '偏高',
+  low: '偏低',
+  red_flag: '红旗警报',
+  unknown: '待确认',
+};
+
+const STATUS_STYLES: Record<Exclude<LabStatus, 'unknown'>, string> = {
+  normal: 'bg-emerald-50 text-emerald-600 ring-emerald-100',
+  high: 'bg-amber-50 text-amber-700 ring-amber-200',
+  low: 'bg-teal-50 text-teal-700 ring-teal-200',
+  red_flag: 'bg-red-50 text-red-600 ring-red-200',
+};
+
+interface LabGroup {
+  key: string;
+  testDate: string;
+  hospital: string;
+  title: string;
+  items: EvaluatedLabItem[];
+}
+
+function todayIso(): string {
+  const now = new Date();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${now.getFullYear()}-${month}-${day}`;
+}
+
+function buildLabGroups(
+  labs: LabRecord[],
+  member: MemberPouch,
+  age: number,
+): LabGroup[] {
+  const groups = new Map<string, LabGroup>();
+  for (const record of labs) {
+    const key = `${record.testDate}|${record.hospital}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = {
+        key,
+        testDate: record.testDate,
+        hospital: record.hospital,
+        title: record.title,
+        items: [],
+      };
+      groups.set(key, group);
+    }
+    for (const item of record.items) {
+      group.items.push(evaluateLabItem(item, member.gender, age));
+    }
+  }
+  return [...groups.values()].sort((a, b) =>
+    b.testDate.localeCompare(a.testDate),
+  );
+}
+
+async function compressImage(file: File): Promise<string> {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('read failed'));
+    reader.readAsDataURL(file);
+  });
+
+  const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('decode failed'));
+    img.src = dataUrl;
+  });
+
+  const scale = Math.min(1, 1000 / Math.max(image.width, image.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(image.width * scale));
+  canvas.height = Math.max(1, Math.round(image.height * scale));
+  const context = canvas.getContext('2d');
+  if (!context) return dataUrl;
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/jpeg', 0.72);
+}
+
+function StatusBadge({ status, isBmi }: { status: LabStatus; isBmi: boolean }) {
+  if (isBmi || status === 'unknown') return null;
+  return (
+    <span
+      className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ring-1 ${STATUS_STYLES[status]}`}
+    >
+      {STATUS_LABELS[status]}
+    </span>
+  );
+}
+
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <label className="block">
+      <span className="text-xs font-medium text-slate-500">{label}</span>
+      <div className="mt-1">{children}</div>
+    </label>
+  );
+}
+
+const inputClass =
+  'h-11 w-full rounded-xl bg-slate-50 px-3 text-sm text-slate-800 ring-1 ring-slate-200 outline-none focus:ring-2 focus:ring-teal-500';
+
+const textareaClass =
+  'w-full rounded-xl bg-slate-50 p-3 text-sm leading-6 text-slate-800 ring-1 ring-slate-200 outline-none focus:ring-2 focus:ring-teal-500';
+
+function VisitEditorModal({
+  memberId,
+  labs,
+  meds,
+  visit,
+  onClose,
+  onSaved,
+}: {
+  memberId: string;
+  labs: LabRecord[];
+  meds: MedicationRecord[];
+  visit: VisitRecord | null;
+  onClose: () => void;
+  onSaved: () => void | Promise<void>;
+}) {
+  const [form, setForm] = useState({
+    visitDate: visit?.visitDate ?? todayIso(),
+    hospital: visit?.hospital === '未填写医院' ? '' : (visit?.hospital ?? ''),
+    department: visit?.department ?? '',
+    chiefComplaint: visit?.chiefComplaint ?? '',
+    presentIllness: visit?.presentIllness ?? '',
+    diagnosis: visit?.diagnosis ?? '',
+    doctorAdvice: visit?.doctorAdvice ?? '',
+  });
+  const [attachments, setAttachments] = useState<string[]>(
+    visit?.attachments ?? [],
+  );
+  const [linkedLabIds, setLinkedLabIds] = useState<string[]>(
+    visit?.linkedLabIds ?? [],
+  );
+  const [linkedMedIds, setLinkedMedIds] = useState<string[]>(
+    visit?.linkedMedIds ?? [],
+  );
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [uploading, setUploading] = useState(false);
+
+  const setField = (key: keyof typeof form, value: string) => {
+    setForm((prev) => ({ ...prev, [key]: value }));
+    setError('');
+  };
+
+  const toggleLink = (kind: 'lab' | 'med', id: string) => {
+    if (kind === 'lab') {
+      setLinkedLabIds((prev) =>
+        prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+      );
+    } else {
+      setLinkedMedIds((prev) =>
+        prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+      );
+    }
+  };
+
+  const handleFiles = async (files: File[]) => {
+    if (files.length === 0) return;
+    setUploading(true);
+    try {
+      const compressed = await Promise.all(
+        files.slice(0, 3).map((file) => compressImage(file)),
+      );
+      setAttachments((prev) => [...prev, ...compressed]);
+    } catch {
+      setError('图片处理失败，请重试');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleSave = async () => {
+    if (!form.visitDate) {
+      setError('请选择就诊日期');
+      return;
+    }
+    setSaving(true);
+    try {
+      const next: VisitRecord = {
+        id:
+          visit?.id ??
+          `v_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+        memberId,
+        visitDate: form.visitDate,
+        hospital: form.hospital.trim() || '未填写医院',
+        department: form.department.trim(),
+        chiefComplaint: form.chiefComplaint.trim(),
+        presentIllness: form.presentIllness.trim() || undefined,
+        diagnosis: form.diagnosis.trim(),
+        doctorAdvice: form.doctorAdvice.trim() || undefined,
+        attachments,
+        linkedLabIds,
+        linkedMedIds,
+      };
+      await db.visits.put(next);
+      await onSaved();
+      onClose();
+    } catch {
+      setError('保存失败，请重试');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/45 backdrop-blur-sm sm:items-center"
+      role="dialog"
+      aria-modal="true"
+      aria-label={visit ? '编辑就诊记录' : '添加就诊记录'}
+    >
+      <div className="max-h-[88dvh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-4 pb-[calc(env(safe-area-inset-bottom)+1rem)] shadow-2xl sm:rounded-3xl">
+        <div className="flex items-center justify-between">
+          <h2 className="text-base font-semibold text-slate-900">
+            {visit ? '编辑就诊记录' : '添加就诊记录'}
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭"
+            className="flex h-11 w-11 items-center justify-center rounded-xl text-slate-400 active:bg-slate-100"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="mt-2 space-y-3">
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="就诊日期 *">
+              <input
+                type="date"
+                value={form.visitDate}
+                onChange={(event) => setField('visitDate', event.target.value)}
+                className={inputClass}
+              />
+            </Field>
+            <Field label="科室">
+              <input
+                value={form.department}
+                onChange={(event) => setField('department', event.target.value)}
+                placeholder="如：心内科"
+                className={inputClass}
+              />
+            </Field>
+          </div>
+
+          <Field label="医院">
+            <input
+              value={form.hospital}
+              onChange={(event) => setField('hospital', event.target.value)}
+              placeholder="如：市第一人民医院"
+              className={inputClass}
+            />
+          </Field>
+
+          <Field label="主诉 (SOAP)">
+            <textarea
+              rows={2}
+              value={form.chiefComplaint}
+              onChange={(event) =>
+                setField('chiefComplaint', event.target.value)
+              }
+              placeholder="如：血压控制复诊，偶有晨起头胀"
+              className={textareaClass}
+            />
+          </Field>
+
+          <Field label="现病史 (SOAP)">
+            <textarea
+              rows={3}
+              value={form.presentIllness}
+              onChange={(event) =>
+                setField('presentIllness', event.target.value)
+              }
+              placeholder="症状变化、既往用药情况"
+              className={textareaClass}
+            />
+          </Field>
+
+          <Field label="诊断 (SOAP)">
+            <textarea
+              rows={2}
+              value={form.diagnosis}
+              onChange={(event) => setField('diagnosis', event.target.value)}
+              placeholder="如：原发性高血压2级"
+              className={textareaClass}
+            />
+          </Field>
+
+          <Field label="医嘱 (SOAP)">
+            <textarea
+              rows={3}
+              value={form.doctorAdvice}
+              onChange={(event) => setField('doctorAdvice', event.target.value)}
+              placeholder="用药调整、复查建议"
+              className={textareaClass}
+            />
+          </Field>
+
+          <div>
+            <span className="text-xs font-medium text-slate-500">
+              检查附件（压缩后仅保存在本机）
+            </span>
+            <div className="mt-1 flex flex-wrap items-center gap-2">
+              <label className="flex h-11 cursor-pointer items-center gap-1 rounded-xl bg-slate-50 px-3 text-xs text-slate-600 ring-1 ring-slate-200">
+                <ImagePlus size={15} />
+                {uploading ? '处理中…' : '添加图片'}
+                <input
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  className="hidden"
+                  disabled={uploading}
+                  onChange={(event) => {
+                    const input = event.currentTarget;
+                    const files = Array.from(input.files ?? []);
+                    input.value = '';
+                    void handleFiles(files);
+                  }}
+                />
+              </label>
+              {attachments.map((source, index) => (
+                <div key={index} className="relative">
+                  <img
+                    src={source}
+                    alt={`附件 ${index + 1}`}
+                    className="h-14 w-14 rounded-lg object-cover ring-1 ring-slate-200"
+                  />
+                  <button
+                    type="button"
+                    aria-label={`移除附件 ${index + 1}`}
+                    onClick={() =>
+                      setAttachments((prev) =>
+                        prev.filter((_, itemIndex) => itemIndex !== index),
+                      )
+                    }
+                    className="absolute -right-3 -top-3 flex h-11 w-11 items-center justify-center"
+                  >
+                    <span className="flex h-6 w-6 items-center justify-center rounded-full bg-slate-900/70 text-white">
+                      <X size={12} />
+                    </span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <span className="text-xs font-medium text-slate-500">关联化验</span>
+            <div className="mt-1 max-h-36 overflow-y-auto rounded-xl bg-slate-50 p-1 ring-1 ring-slate-200">
+              {labs.length === 0 ? (
+                <p className="p-2 text-xs text-slate-400">暂无化验记录</p>
+              ) : (
+                labs.map((lab) => (
+                  <label
+                    key={lab.id}
+                    className="flex min-h-11 items-center gap-2 rounded-lg px-2 text-xs text-slate-600"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={linkedLabIds.includes(lab.id)}
+                      onChange={() => toggleLink('lab', lab.id)}
+                      className="h-4 w-4 accent-teal-600"
+                    />
+                    <span className="truncate">
+                      {lab.title} · {lab.testDate}
+                    </span>
+                  </label>
+                ))
+              )}
+            </div>
+          </div>
+
+          <div>
+            <span className="text-xs font-medium text-slate-500">关联用药</span>
+            <div className="mt-1 max-h-36 overflow-y-auto rounded-xl bg-slate-50 p-1 ring-1 ring-slate-200">
+              {meds.length === 0 ? (
+                <p className="p-2 text-xs text-slate-400">暂无用药记录</p>
+              ) : (
+                meds.map((med) => (
+                  <label
+                    key={med.id}
+                    className="flex min-h-11 items-center gap-2 rounded-lg px-2 text-xs text-slate-600"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={linkedMedIds.includes(med.id)}
+                      onChange={() => toggleLink('med', med.id)}
+                      className="h-4 w-4 accent-teal-600"
+                    />
+                    <span className="truncate">
+                      {med.brandName} · {med.genericName}
+                    </span>
+                  </label>
+                ))
+              )}
+            </div>
+          </div>
+
+          {error && (
+            <p className="text-xs text-red-500" role="alert">
+              {error}
+            </p>
+          )}
+        </div>
+
+        <div className="mt-4 flex gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-12 flex-1 rounded-2xl bg-slate-100 text-sm font-medium text-slate-600 active:bg-slate-200"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleSave()}
+            disabled={saving || uploading}
+            className="h-12 flex-[1.4] rounded-2xl bg-teal-600 text-sm font-semibold text-white shadow-sm shadow-teal-600/25 active:bg-teal-700 disabled:opacity-60"
+          >
+            {saving ? '保存中…' : '保存'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function PouchDetail({
+  member,
+  elderMode,
+  onBack,
+  onOpenIce,
+}: PouchDetailProps) {
+  const [tab, setTab] = useState<TabKey>('timeline');
+  const [visits, setVisits] = useState<VisitRecord[]>([]);
+  const [labs, setLabs] = useState<LabRecord[]>([]);
+  const [meds, setMeds] = useState<MedicationRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [visitEditor, setVisitEditor] = useState<{
+    visit: VisitRecord | null;
+  } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<VisitRecord | null>(null);
+  const [chartCanonical, setChartCanonical] = useState<string | null>(null);
+  const [previewImage, setPreviewImage] = useState<string | null>(null);
+  const [speakingKey, setSpeakingKey] = useState<'labs' | 'meds' | null>(null);
+  const [speechNotice, setSpeechNotice] = useState('');
+  const [aiOpen, setAiOpen] = useState(false);
+
+  const age = new Date().getFullYear() - member.birthYear;
+
+  const load = useCallback(async () => {
+    const [visitList, labList, medList] = await Promise.all([
+      db.visits.where('memberId').equals(member.id).toArray(),
+      db.labRecords.where('memberId').equals(member.id).toArray(),
+      db.medications.where('memberId').equals(member.id).toArray(),
+    ]);
+    visitList.sort((a, b) => b.visitDate.localeCompare(a.visitDate));
+    labList.sort((a, b) => b.testDate.localeCompare(a.testDate));
+    medList.sort(
+      (a, b) =>
+        Number(b.scheduleType === 'regular') -
+        Number(a.scheduleType === 'regular'),
+    );
+    setVisits(visitList);
+    setLabs(labList);
+    setMeds(medList);
+    setLoading(false);
+  }, [member.id]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  useEffect(() => {
+    return () => {
+      speechService.stop();
+    };
+  }, []);
+
+  useEffect(() => {
+    speechService.stop();
+    setSpeakingKey(null);
+    setSpeechNotice('');
+  }, [tab]);
+
+  const labGroups = useMemo(
+    () => buildLabGroups(labs, member, age),
+    [labs, member, age],
+  );
+
+  const latestAbnormal = useMemo(() => {
+    if (labGroups.length === 0) {
+      return { date: null as string | null, items: [] as EvaluatedLabItem[] };
+    }
+    const latestDate = labGroups[0].testDate;
+    const items = labGroups
+      .filter((group) => group.testDate === latestDate)
+      .flatMap((group) => group.items)
+      .filter(
+        (item) =>
+          item.status === 'high' ||
+          item.status === 'low' ||
+          item.status === 'red_flag',
+      );
+    return { date: latestDate, items };
+  }, [labGroups]);
+
+  const medStats = useMemo(() => computeMedStats(meds), [meds]);
+
+  const aiSnapshot = useMemo(
+    () => (aiOpen ? buildDeterministicSnapshot(member, labs, meds) : null),
+    [aiOpen, member, labs, meds],
+  );
+
+  const labById = useMemo(
+    () => new Map(labs.map((lab) => [lab.id, lab])),
+    [labs],
+  );
+  const medById = useMemo(
+    () => new Map(meds.map((med) => [med.id, med])),
+    [meds],
+  );
+
+  const chartRef = chartCanonical ? getLabRefById(chartCanonical) : undefined;
+  const chartSeries = useMemo(
+    () => (chartCanonical ? collectSeries(labs, chartCanonical) : []),
+    [chartCanonical, labs],
+  );
+  const chartRange = chartRef
+    ? pickRange(chartRef, member.gender, age)
+    : undefined;
+  const chartTrend = useMemo(
+    () =>
+      chartRef?.isBmi
+        ? { trendAlert: 'stable' as const, summary: '' }
+        : analyzeTrend(
+            chartSeries,
+            chartRange,
+            chartRef
+              ? {
+                  label: `${chartRef.standardName}（${chartRef.canonicalId}）`,
+                  unit: chartRef.unit,
+                }
+              : undefined,
+          ),
+    [chartRef, chartSeries, chartRange],
+  );
+
+  const chartDomain = useMemo((): [number, number] => {
+    const values = chartSeries.map((point) => point.value);
+    if (chartRange?.low != null) values.push(chartRange.low);
+    if (chartRange?.high != null) values.push(chartRange.high);
+    if (values.length === 0) return [0, 1];
+    const min = Math.min(...values);
+    const max = Math.max(...values);
+    const pad = Math.max((max - min) * 0.2, 0.5);
+    return [
+      Number((min - pad).toFixed(2)),
+      Number((max + pad).toFixed(2)),
+    ];
+  }, [chartSeries, chartRange]);
+
+  const toggleCheckIn = async (med: MedicationRecord, slot: string) => {
+    const date = todayIso();
+    const exists = med.checkInLogs.some(
+      (log) => log.date === date && log.slot === slot,
+    );
+    const nextLogs = exists
+      ? med.checkInLogs.filter(
+          (log) => !(log.date === date && log.slot === slot),
+        )
+      : [
+          ...med.checkInLogs,
+          { date, slot, takenAt: new Date().toISOString() },
+        ];
+    await db.medications.update(med.id, { checkInLogs: nextLogs });
+    setMeds((prev) =>
+      prev.map((item) =>
+        item.id === med.id ? { ...item, checkInLogs: nextLogs } : item,
+      ),
+    );
+  };
+
+  const handleDeleteVisit = async () => {
+    if (!deleteTarget) return;
+    // 附件 base64 存于就诊记录内，删除记录即级联删除附件
+    await db.visits.delete(deleteTarget.id);
+    setVisits((prev) => prev.filter((item) => item.id !== deleteTarget.id));
+    setDeleteTarget(null);
+  };
+
+  const toggleSpeech = (key: 'labs' | 'meds', text: string) => {
+    if (speakingKey === key) {
+      speechService.stop();
+      setSpeakingKey(null);
+      return;
+    }
+    if (!speechService.isSupported()) {
+      setSpeechNotice('当前浏览器不支持语音朗读');
+      return;
+    }
+    setSpeechNotice('');
+    setSpeakingKey(key);
+    speechService.speak(text, {
+      onEnd: () =>
+        setSpeakingKey((current) => (current === key ? null : current)),
+    });
+  };
+
+  const medsSpeechText = `今天的用药安排：${
+    medStats.regular.length > 0
+      ? medStats.regular
+          .map((med) => `${med.brandName}，${med.frequency}`)
+          .join('；')
+      : '暂无每日定时用药'
+  }。${
+    medStats.pendingToday > 0
+      ? `还有 ${medStats.pendingToday} 个时段待服用。`
+      : '今天的用药已完成。'
+  }`;
+
+  const labsSpeechText =
+    latestAbnormal.items.length > 0
+      ? `最近一次检查，${latestAbnormal.date}，有 ${
+          latestAbnormal.items.length
+        } 项指标超出参考范围：${latestAbnormal.items
+          .map(
+            (item) =>
+              `${item.standardName} ${item.value ?? '待核对'} ${item.unit}，${
+                STATUS_LABELS[item.status]
+              }`,
+          )
+          .join('；')}。建议复诊时咨询医生。`
+      : `最近一次检查${
+          latestAbnormal.date ? `，${latestAbnormal.date}` : ''
+        }，未发现超出参考范围的指标。`;
+
+  const subText = elderMode ? 'text-base text-slate-700' : 'text-[11px] text-slate-400';
+  const sectionTitle = elderMode ? 'text-lg text-slate-900' : 'text-sm text-slate-700';
+
+  const renderSpeakButton = (key: 'labs' | 'meds', text: string) => (
+    <button
+      type="button"
+      onClick={() => toggleSpeech(key, text)}
+      aria-pressed={speakingKey === key}
+      className={`flex h-11 shrink-0 items-center gap-1 rounded-xl px-3 text-xs font-medium ring-1 ${
+        speakingKey === key
+          ? 'bg-teal-600 text-white ring-teal-600'
+          : 'bg-white text-teal-700 ring-teal-200'
+      }`}
+    >
+      <Volume2 size={15} />
+      {speakingKey === key ? '停止朗读' : '🔊 念给我听'}
+    </button>
+  );
+
+  return (
+    <main
+      className={`mx-auto min-h-dvh w-full max-w-[430px] px-4 pb-28 pt-1 ${
+        elderMode ? 'text-[18px] leading-7 text-slate-900' : ''
+      }`}
+    >
+      <header className="sticky top-0 z-20 -mx-4 border-b border-slate-200/70 bg-slate-50/95 px-4 pb-2 pt-1 backdrop-blur">
+        <div className="flex h-11 items-center gap-1">
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="返回档案架"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-600 active:bg-slate-100"
+          >
+            <ChevronLeft size={22} />
+          </button>
+          <h1
+            className={`min-w-0 flex-1 truncate font-bold text-slate-900 ${
+              elderMode ? 'text-xl' : 'text-lg'
+            }`}
+          >
+            {member.name}
+            <span className="ml-1.5 text-xs font-normal text-slate-400">
+              {member.relation}
+            </span>
+          </h1>
+          <button
+            type="button"
+            onClick={() => setAiOpen(true)}
+            className="flex h-11 shrink-0 items-center gap-1 rounded-xl bg-teal-50 px-2.5 text-xs font-semibold text-teal-700 ring-1 ring-teal-200 active:bg-teal-100"
+          >
+            <Sparkles size={15} />
+            AI 助手
+          </button>
+          <button
+            type="button"
+            onClick={onOpenIce}
+            className="flex h-11 shrink-0 items-center gap-1 rounded-xl bg-red-600 px-2.5 text-xs font-semibold text-white shadow-sm shadow-red-600/30 ring-2 ring-white active:bg-red-700"
+          >
+            <HeartPulse size={15} />
+            ICE 急救卡
+          </button>
+        </div>
+
+        <div
+          className={`mt-0.5 flex flex-wrap items-center gap-1.5 ${
+            elderMode ? 'text-base text-slate-700' : 'text-[11px] text-slate-500'
+          }`}
+        >
+          <span>{member.gender === 'male' ? '男' : '女'} · {age} 岁</span>
+          {member.bloodType && (
+            <span className="rounded-full bg-white px-2 py-0.5 ring-1 ring-slate-200">
+              血型 {member.bloodType}
+            </span>
+          )}
+          {member.chronicConditions.map((condition) => (
+            <span
+              key={condition}
+              className="rounded-full bg-slate-100 px-2 py-0.5 text-slate-600"
+            >
+              {condition}
+            </span>
+          ))}
+          {member.allergies.map((allergy) => (
+            <span
+              key={allergy}
+              className="rounded-full bg-red-50 px-2 py-0.5 font-medium text-red-600 ring-1 ring-red-200"
+            >
+              过敏 {allergy}
+            </span>
+          ))}
+        </div>
+
+        <div className="mt-2 grid grid-cols-3 gap-1 rounded-xl bg-white p-1 ring-1 ring-slate-200/80">
+          {TABS.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => setTab(item.key)}
+              aria-current={tab === item.key ? 'page' : undefined}
+              className={`h-11 rounded-lg text-xs font-medium transition-colors ${
+                tab === item.key
+                  ? 'bg-teal-600 text-white shadow-sm'
+                  : 'text-slate-500 active:bg-slate-100'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      </header>
+
+      {aiOpen && aiSnapshot && (
+        <AiAssistantDrawer
+          snapshot={aiSnapshot}
+          elderMode={elderMode}
+          onClose={() => setAiOpen(false)}
+        />
+      )}
+
+      {loading ? (
+        <p className="mt-8 text-center text-sm text-slate-400">正在读取本地档案…</p>
+      ) : tab === 'timeline' ? (
+        <section className="mt-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className={`font-semibold ${sectionTitle}`}>就诊记录</h2>
+              <p className={subText}>按就诊日期倒序展示 SOAP 记录</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setVisitEditor({ visit: null })}
+              className="flex h-11 items-center gap-1 rounded-xl bg-teal-600 px-3 text-xs font-medium text-white active:bg-teal-700"
+            >
+              <Plus size={15} />
+              添加
+            </button>
+          </div>
+
+          {visits.length === 0 ? (
+            <div className="mt-3 rounded-2xl bg-white p-6 text-center shadow-sm ring-1 ring-slate-200/70">
+              <p className="text-sm text-slate-500">还没有就诊记录</p>
+              <button
+                type="button"
+                onClick={() => setVisitEditor({ visit: null })}
+                className="mt-3 h-11 rounded-xl bg-teal-600 px-4 text-sm font-medium text-white"
+              >
+                添加第一条就诊记录
+              </button>
+            </div>
+          ) : (
+            <ul className="mt-2 space-y-2">
+              {visits.map((visit) => {
+                const linkedLabs = visit.linkedLabIds
+                  .map((id) => labById.get(id))
+                  .filter((lab): lab is LabRecord => Boolean(lab));
+                const linkedMeds = visit.linkedMedIds
+                  .map((id) => medById.get(id))
+                  .filter((med): med is MedicationRecord => Boolean(med));
+                return (
+                  <li key={visit.id}>
+                    <article className="rounded-2xl bg-white p-3.5 shadow-sm ring-1 ring-slate-200/70">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p
+                            className={`font-semibold text-slate-900 ${
+                              elderMode ? 'text-[18px]' : 'text-sm'
+                            }`}
+                          >
+                            {visit.visitDate}
+                            <span className="ml-1.5 text-xs font-normal text-teal-700">
+                              {visit.department || '就诊'}
+                            </span>
+                          </p>
+                          <p className="truncate text-[11px] text-slate-400">
+                            {visit.hospital}
+                          </p>
+                        </div>
+                        <div className="flex shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setVisitEditor({ visit })}
+                            aria-label="编辑就诊记录"
+                            className="flex h-11 w-11 items-center justify-center rounded-xl text-slate-400 active:bg-slate-100"
+                          >
+                            <Pencil size={15} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget(visit)}
+                            aria-label="删除就诊记录"
+                            className="flex h-11 w-11 items-center justify-center rounded-xl text-slate-400 active:bg-red-50"
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
+                      </div>
+
+                      {[
+                        { label: '主诉', value: visit.chiefComplaint },
+                        { label: '现病史', value: visit.presentIllness },
+                        { label: '诊断', value: visit.diagnosis },
+                        { label: '医嘱', value: visit.doctorAdvice },
+                      ].map((soap) =>
+                        soap.value ? (
+                          <div key={soap.label} className="mt-2">
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">
+                              {soap.label}
+                            </span>
+                            <p
+                              className={`mt-1 whitespace-pre-wrap ${
+                                soap.label === '诊断'
+                                  ? 'font-medium text-slate-900'
+                                  : 'text-slate-700'
+                              } ${
+                                elderMode
+                                  ? 'text-[18px] leading-7'
+                                  : 'text-sm leading-6'
+                              }`}
+                            >
+                              {soap.value}
+                            </p>
+                          </div>
+                        ) : null,
+                      )}
+
+                      {(linkedLabs.length > 0 || linkedMeds.length > 0) && (
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {linkedLabs.map((lab) => (
+                            <span
+                              key={lab.id}
+                              className="flex items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 text-[10px] text-sky-700 ring-1 ring-sky-100"
+                            >
+                              <FlaskConical size={10} />
+                              {lab.title} · {lab.testDate}
+                            </span>
+                          ))}
+                          {linkedMeds.map((med) => (
+                            <span
+                              key={med.id}
+                              className="flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] text-emerald-700 ring-1 ring-emerald-100"
+                            >
+                              <Pill size={10} />
+                              {med.brandName}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {visit.attachments.length > 0 && (
+                        <div className="mt-2 flex gap-1.5 overflow-x-auto pb-1">
+                          {visit.attachments.map((source, index) => (
+                            <button
+                              key={index}
+                              type="button"
+                              onClick={() => setPreviewImage(source)}
+                              aria-label={`查看附件 ${index + 1}`}
+                              className="shrink-0"
+                            >
+                              <img
+                                src={source}
+                                alt={`就诊附件 ${index + 1}`}
+                                className="h-16 w-16 rounded-lg object-cover ring-1 ring-slate-200"
+                              />
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </article>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      ) : tab === 'labs' ? (
+        <section className="mt-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className={`font-semibold ${sectionTitle}`}>体检与指标</h2>
+              <p className={subText}>点击指标查看纵贯趋势</p>
+            </div>
+            {elderMode && renderSpeakButton('labs', labsSpeechText)}
+          </div>
+          {speechNotice && (
+            <p className="mt-2 text-xs text-amber-600" role="status">
+              {speechNotice}
+            </p>
+          )}
+
+          {labGroups.length === 0 ? (
+            <div className="mt-3 rounded-2xl bg-white p-6 text-center shadow-sm ring-1 ring-slate-200/70">
+              <p className="text-sm text-slate-500">还没有体检或化验记录</p>
+            </div>
+          ) : (
+            <div className="mt-2 space-y-2">
+              {labGroups.map((group) => (
+                <section
+                  key={group.key}
+                  className="rounded-2xl bg-white p-3 shadow-sm ring-1 ring-slate-200/70"
+                >
+                  <header className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p
+                        className={`font-semibold text-slate-900 ${
+                          elderMode ? 'text-[18px]' : 'text-sm'
+                        }`}
+                      >
+                        {group.testDate}
+                      </p>
+                      <p className="truncate text-[11px] text-slate-400">
+                        {group.hospital}
+                      </p>
+                    </div>
+                    <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] text-slate-500">
+                      {group.title}
+                    </span>
+                  </header>
+
+                  <ul className="mt-1 divide-y divide-slate-100">
+                    {group.items.map((item, index) => {
+                      const clickable = Boolean(item.canonicalId);
+                      const content = (
+                        <div className="flex min-h-11 w-full items-center justify-between gap-2 py-1.5 text-left">
+                          <div className="min-w-0">
+                            <p
+                              className={`truncate ${
+                                elderMode
+                                  ? 'text-[18px] text-slate-900'
+                                  : 'text-sm text-slate-700'
+                              }`}
+                            >
+                              {item.standardName}
+                            </p>
+                            {item.refRangeText && (
+                              <p className="text-[10px] text-slate-400">
+                                参考 {item.refRangeText} {item.unit}
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <span
+                              className={`font-semibold tabular-nums text-slate-900 ${
+                                elderMode ? 'text-[18px]' : 'text-sm'
+                              }`}
+                            >
+                              {item.value ?? '待核对'}
+                            </span>
+                            <span className="text-[10px] text-slate-400">
+                              {item.unit}
+                            </span>
+                            <StatusBadge
+                              status={item.status}
+                              isBmi={item.isBmi}
+                            />
+                            {clickable && (
+                              <ChevronRight
+                                size={14}
+                                className="text-slate-300"
+                              />
+                            )}
+                          </div>
+                        </div>
+                      );
+                      return (
+                        <li key={`${group.key}-${index}`}>
+                          {clickable ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setChartCanonical(item.canonicalId)
+                              }
+                              className="w-full active:bg-slate-50"
+                            >
+                              {content}
+                            </button>
+                          ) : (
+                            content
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              ))}
+            </div>
+          )}
+        </section>
+      ) : (
+        <section className="mt-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className={`font-semibold ${sectionTitle}`}>在吃什么药</h2>
+              <p className={subText}>定时用药按日打卡，PRN 按需记录</p>
+            </div>
+            {elderMode && renderSpeakButton('meds', medsSpeechText)}
+          </div>
+          {speechNotice && (
+            <p className="mt-2 text-xs text-amber-600" role="status">
+              {speechNotice}
+            </p>
+          )}
+
+          <div className="mt-2 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200/70">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3
+                  className={`font-semibold text-slate-900 ${
+                    elderMode ? 'text-lg' : 'text-base'
+                  }`}
+                >
+                  近 7 天服药率
+                </h3>
+                <p className={subText}>每日定时用药时段统计，PRN 不计入</p>
+              </div>
+              <span
+                className={`font-bold text-teal-700 ${
+                  elderMode ? 'text-2xl' : 'text-xl'
+                }`}
+              >
+                {medStats.adherence != null ? `${medStats.adherence}%` : '—'}
+              </span>
+            </div>
+            <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-100">
+              <div
+                className="h-full rounded-full bg-teal-500 transition-all"
+                style={{ width: `${medStats.adherence ?? 0}%` }}
+              />
+            </div>
+            <div
+              className={`mt-2 flex items-center justify-between ${
+                elderMode ? 'text-base text-slate-700' : 'text-[11px] text-slate-400'
+              }`}
+            >
+              <span>今日已打卡 {medStats.takenToday} 个时段</span>
+              <span>
+                {medStats.pendingToday > 0
+                  ? `还有 ${medStats.pendingToday} 个时段待服药`
+                  : '今日已完成'}
+              </span>
+            </div>
+          </div>
+
+          <div className="mt-3">
+            <h3 className={`font-semibold ${sectionTitle}`}>每日定时服药</h3>
+            {medStats.regular.length === 0 ? (
+              <p className="mt-2 rounded-2xl bg-white p-4 text-center text-xs text-slate-400 ring-1 ring-slate-200/70">
+                暂无每日定时用药
+              </p>
+            ) : (
+              <ul className="mt-2 space-y-2">
+                {medStats.regular.map((med) => {
+                  const slots =
+                    med.timeSlots.length > 0 ? med.timeSlots : ['daily'];
+                  return (
+                    <li
+                      key={med.id}
+                      className="rounded-2xl bg-white p-3 shadow-sm ring-1 ring-slate-200/70"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p
+                            className={`truncate font-semibold text-slate-900 ${
+                              elderMode ? 'text-[18px]' : 'text-sm'
+                            }`}
+                          >
+                            {med.brandName}
+                          </p>
+                          <p className="truncate text-[11px] text-slate-400">
+                            {med.genericName}
+                          </p>
+                        </div>
+                        <span className="shrink-0 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-amber-100">
+                          {med.dosage}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-slate-500">
+                        {med.frequency}
+                      </p>
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {slots.map((slot) => {
+                          const taken = med.checkInLogs.some(
+                            (log) =>
+                              log.date === todayIso() && log.slot === slot,
+                          );
+                          return (
+                            <button
+                              key={slot}
+                              type="button"
+                              onClick={() => void toggleCheckIn(med, slot)}
+                              aria-pressed={taken}
+                              className={`flex min-h-11 items-center gap-1 rounded-xl px-3 text-xs font-medium ring-1 ${
+                                taken
+                                  ? 'bg-teal-600 text-white ring-teal-600'
+                                  : 'bg-slate-50 text-slate-600 ring-slate-200'
+                              }`}
+                            >
+                              {taken ? <Check size={14} /> : <Clock size={14} />}
+                              {SLOT_LABELS[slot] ?? slot}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+
+          <div className="mt-3">
+            <h3 className={`font-semibold ${sectionTitle}`}>
+              必要时服用（PRN）
+            </h3>
+            {medStats.prn.length === 0 ? (
+              <p className="mt-2 rounded-2xl bg-white p-4 text-center text-xs text-slate-400 ring-1 ring-slate-200/70">
+                暂无 PRN 用药
+              </p>
+            ) : (
+              <ul className="mt-2 space-y-2">
+                {medStats.prn.map((med) => (
+                  <li
+                    key={med.id}
+                    className="rounded-2xl bg-white p-3 shadow-sm ring-1 ring-slate-200/70"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p
+                          className={`truncate font-semibold text-slate-900 ${
+                            elderMode ? 'text-[18px]' : 'text-sm'
+                          }`}
+                        >
+                          {med.brandName}
+                        </p>
+                        <p className="truncate text-[11px] text-slate-400">
+                          {med.genericName}
+                        </p>
+                      </div>
+                      <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] text-slate-500">
+                        必要时
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {med.dosage} · {med.frequency}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="mt-2 text-[10px] text-slate-400">
+              PRN 用药不进入每日打卡与服药率统计
+            </p>
+          </div>
+        </section>
+      )}
+
+      <p className="mt-6 text-center text-[11px] text-slate-400">
+        仅作健康信息整理与科普，不构成临床诊断或处方建议
+      </p>
+
+      {visitEditor && (
+        <VisitEditorModal
+          key={visitEditor.visit?.id ?? 'new'}
+          memberId={member.id}
+          labs={labs}
+          meds={meds}
+          visit={visitEditor.visit}
+          onClose={() => setVisitEditor(null)}
+          onSaved={load}
+        />
+      )}
+
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-6 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="确认删除就诊记录"
+        >
+          <div className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-2xl">
+            <h3 className="text-base font-semibold text-slate-900">
+              删除这条就诊记录？
+            </h3>
+            <p className="mt-1 text-xs leading-5 text-slate-500">
+              {deleteTarget.visitDate} · {deleteTarget.hospital}
+              。记录中的附件图片将一并删除，且不可恢复。
+            </p>
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="h-11 flex-1 rounded-2xl bg-slate-100 text-sm font-medium text-slate-600"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDeleteVisit()}
+                className="h-11 flex-1 rounded-2xl bg-red-600 text-sm font-semibold text-white"
+              >
+                删除
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {chartCanonical && chartRef && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/45 backdrop-blur-sm sm:items-center"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${chartRef.standardName}趋势图`}
+        >
+          <div className="max-h-[88dvh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-4 pb-[calc(env(safe-area-inset-bottom)+1rem)] shadow-2xl sm:rounded-3xl">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">
+                  {chartRef.standardName}趋势
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  参考区间{' '}
+                  {chartRange?.low != null && chartRange?.high != null
+                    ? `${chartRange.low} – ${chartRange.high}`
+                    : '暂无'}{' '}
+                  {chartRef.unit} · {chartSeries.length} 次记录
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setChartCanonical(null)}
+                aria-label="关闭趋势图"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-400 active:bg-slate-100"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {chartTrend.trendAlert === 'rising_toward_limit' && (
+              <div className="mt-2 flex items-start gap-1.5 rounded-xl bg-amber-50 p-2.5 text-xs leading-5 text-amber-800 ring-1 ring-amber-200">
+                <TrendingUp size={15} className="mt-0.5 shrink-0" />
+                <span>上升趋势提醒：{chartTrend.summary}</span>
+              </div>
+            )}
+
+            <div className="mt-3 h-[220px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart
+                  data={chartSeries}
+                  margin={{ top: 8, right: 8, left: -16, bottom: 0 }}
+                >
+                  <CartesianGrid
+                    strokeDasharray="3 3"
+                    stroke="#e2e8f0"
+                    vertical={false}
+                  />
+                  <XAxis
+                    dataKey="date"
+                    tick={{ fontSize: 10, fill: '#94a3b8' }}
+                    tickFormatter={(value) => String(value).slice(5)}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    domain={chartDomain}
+                    tick={{ fontSize: 10, fill: '#94a3b8' }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={40}
+                  />
+                  {!chartRef.isBmi &&
+                    chartRange?.low != null &&
+                    chartRange?.high != null && (
+                      <ReferenceArea
+                        y1={chartRange.low}
+                        y2={chartRange.high}
+                        fill="#14b8a6"
+                        fillOpacity={0.12}
+                      />
+                    )}
+                  <Tooltip
+                    contentStyle={{
+                      borderRadius: 12,
+                      border: '1px solid #e2e8f0',
+                      fontSize: 12,
+                    }}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="value"
+                    name="检测值"
+                    stroke="#0d9488"
+                    strokeWidth={2}
+                    dot={{ r: 3, fill: '#0d9488' }}
+                    activeDot={{ r: 5 }}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+
+            <ul className="mt-2 divide-y divide-slate-100">
+              {[...chartSeries].reverse().map((point, index) => (
+                <li
+                  key={`${point.date}-${index}`}
+                  className="flex items-center justify-between gap-2 py-2 text-xs"
+                >
+                  <span className="truncate text-slate-500">
+                    {point.date} · {point.hospital}
+                  </span>
+                  <span className="shrink-0 font-semibold tabular-nums text-slate-800">
+                    {point.value} {chartRef.unit}
+                  </span>
+                </li>
+              ))}
+            </ul>
+
+            <p className="mt-3 text-center text-[10px] text-slate-400">
+              仅作健康信息整理与科普，不构成临床诊断或处方建议
+            </p>
+          </div>
+        </div>
+      )}
+
+      {previewImage && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="附件预览"
+          onClick={() => setPreviewImage(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setPreviewImage(null)}
+            aria-label="关闭附件预览"
+            className="absolute right-2 top-2 flex h-11 w-11 items-center justify-center rounded-xl bg-white/10 text-white"
+          >
+            <X size={20} />
+          </button>
+          <img
+            src={previewImage}
+            alt="就诊附件大图"
+            className="max-h-full max-w-full rounded-xl object-contain"
+          />
+        </div>
+      )}
+    </main>
+  );
+}

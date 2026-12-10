@@ -1,0 +1,208 @@
+/**
+ * M4 验收脚本：30 条临床边界断言，直接加载 src/engine/*.ts（Node >= 23.6 原生类型剥离）。
+ * 运行：node scripts/verify_rules.mjs   DoD：退出码 0 且打印 30/30 PASS
+ */
+import { registerHooks } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith('.') && !path.extname(specifier)) {
+      try {
+        return nextResolve(`${specifier}.ts`, context);
+      } catch {
+        /* 回退到默认解析 */
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url.endsWith('.json')) {
+      const source = readFileSync(fileURLToPath(url), 'utf8');
+      return {
+        format: 'module',
+        source: `export default ${source}`,
+        shortCircuit: true,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const { evaluateLabItem, resolveLabRef } = await import(
+  '../src/engine/labEvaluator.ts'
+);
+const { collectSeries, analyzeTrend } = await import(
+  '../src/engine/trendAnalyzer.ts'
+);
+const { checkMedicationSafety, checkActiveMedications } = await import(
+  '../src/engine/cdssChecker.ts'
+);
+const { buildDeterministicSnapshot, computeMedStats } = await import(
+  '../src/engine/snapshotBuilder.ts'
+);
+
+const TOTAL = 30;
+let passed = 0;
+let failed = 0;
+function check(no, name, cond, detail = '') {
+  if (cond) {
+    passed += 1;
+    console.log(`PASS ${String(no).padStart(2, '0')} ${name}`);
+  } else {
+    failed += 1;
+    console.log(`FAIL ${String(no).padStart(2, '0')} ${name} ${detail}`);
+  }
+}
+
+const ev = (rawName, value, gender = 'male', age = 40, extra = {}) =>
+  evaluateLabItem({ rawName, value, unit: '', ...extra }, gender, age);
+
+const NOW = new Date('2026-12-10T12:00:00+08:00');
+
+// ---------- 第一层：检验评估 ----------
+check(1, 'HGB 男性 125 g/L → low（男性下限 130）', ev('血红蛋白', 125, 'male', 62).status === 'low');
+check(2, 'HGB 女性 125 g/L → normal（性别分层）', ev('血红蛋白', 125, 'female', 59).status === 'normal');
+check(3, 'HGB 女性 110 g/L → low（女性下限 115）', ev('HGB', 110, 'female', 59).status === 'low');
+check(4, 'HGB 男性 85 g/L → red_flag（<=90）', ev('HGB', 85, 'male', 62).status === 'red_flag');
+check(5, '未匹配指标 → unknown 且 canonicalId=null', (() => {
+  const r = ev('神秘指标X', 5);
+  return r.status === 'unknown' && r.canonicalId === null;
+})());
+check(6, '已匹配但数值缺失(null) → unknown', ev('GLU', null).status === 'unknown');
+check(7, 'BMI 27 → 仅数值，status=unknown 且 isBmi=true', (() => {
+  const r = ev('BMI', 27);
+  return r.status === 'unknown' && r.isBmi === true && r.value === 27;
+})());
+check(8, 'BMI 40（超红旗阈值）仍不判定 → unknown', ev('BMI', 40).status === 'unknown');
+check(9, '空腹血糖/GLU/FBG 三别名归一到 GLU', ['空腹血糖', 'GLU', 'FBG'].every(
+  (name) => resolveLabRef({ rawName: name, value: 5, unit: '' })?.canonicalId === 'GLU',
+));
+check(10, '别名大小写/空白容错：" glu " → GLU', resolveLabRef({ rawName: ' glu ', value: 5, unit: '' })?.canonicalId === 'GLU');
+
+// ---------- 第二层：纵贯趋势 ----------
+const dad = {
+  id: 'm_dad', name: '爸爸', relation: '父亲', gender: 'male', birthYear: 1964,
+  themeColor: 'amber', allergies: [], chronicConditions: ['高血压', '2型糖尿病'], isDemo: true,
+};
+const dadLabs = [
+  { id: 'l1', memberId: 'm_dad', testDate: '2026-01-15', hospital: '市第一人民医院', title: '生化检查', items: [{ rawName: '空腹血糖', value: 5.6, unit: 'mmol/L' }] },
+  { id: 'l2', memberId: 'm_dad', testDate: '2026-05-20', hospital: '市第二人民医院', title: '生化检查', items: [{ rawName: 'GLU', value: 5.9, unit: 'mmol/L' }] },
+  { id: 'l3', memberId: 'm_dad', testDate: '2026-09-25', hospital: '市第一人民医院', title: '生化检查', items: [{ rawName: 'FBG', value: 6.08, unit: 'mmol/L' }] },
+];
+const GLU_RANGE = { low: 3.9, high: 6.1 };
+const dadSeries = collectSeries(dadLabs, 'GLU');
+check(11, '跨院血糖序列：3 点按日期升序且别名归一', (() => {
+  return dadSeries.length === 3
+    && dadSeries.map((p) => p.value).join(',') === '5.6,5.9,6.08'
+    && dadSeries[1].hospital === '市第二人民医院';
+})());
+check(12, '5.6→5.9→6.08 触发 rising_toward_limit', analyzeTrend(dadSeries, GLU_RANGE).trendAlert === 'rising_toward_limit');
+check(13, '最新 6.08 仍 normal 但趋势照样预警', ev('FBG', 6.08, 'male', 62).status === 'normal'
+  && analyzeTrend(dadSeries, GLU_RANGE).trendAlert === 'rising_toward_limit');
+check(14, '持平序列 5.0×3 → stable', analyzeTrend(
+  [5.0, 5.0, 5.0].map((v, i) => ({ date: `2026-0${i + 1}-01`, value: v, hospital: 'A' })), GLU_RANGE,
+).trendAlert === 'stable');
+check(15, '仅 2 点上升（不足 3 点）→ stable', analyzeTrend(
+  [{ date: '2026-01-01', value: 5.6, hospital: 'A' }, { date: '2026-02-01', value: 6.0, hospital: 'A' }], GLU_RANGE,
+).trendAlert === 'stable');
+check(16, '远离上限且升幅小（4.0→4.05→4.1）→ stable', analyzeTrend(
+  [4.0, 4.05, 4.1].map((v, i) => ({ date: `2026-0${i + 1}-01`, value: v, hospital: 'A' })), GLU_RANGE,
+).trendAlert === 'stable');
+check(17, '升幅 >= 参考跨度 25%（4.0→4.4→4.8）→ rising', analyzeTrend(
+  [4.0, 4.4, 4.8].map((v, i) => ({ date: `2026-0${i + 1}-01`, value: v, hospital: 'A' })), GLU_RANGE,
+).trendAlert === 'rising_toward_limit');
+check(18, '尿酸性别分层：男 400 normal / 女 400 high', ev('尿酸', 400, 'male', 62).status === 'normal'
+  && ev('UA', 400, 'female', 59).status === 'high');
+check(19, '肌酐性别分层：女 80 high / 男 80 normal', ev('肌酐', 80, 'female', 59).status === 'high'
+  && ev('CREA', 80, 'male', 62).status === 'normal');
+check(20, '血糖红旗：12 → red_flag（>=11.1）；2.5 → red_flag（<=2.8）', ev('GLU', 12).status === 'red_flag'
+  && ev('GLU', 2.5).status === 'red_flag');
+check(21, '总胆固醇：5.8 → high；边界 5.2 → normal', ev('总胆固醇', 5.8, 'female', 59).status === 'high'
+  && ev('TC', 5.2, 'female', 59).status === 'normal');
+
+// ---------- 第三层：CDSS 用药安全 ----------
+const mkMed = (over) => ({
+  id: over.id ?? 'med_x', memberId: 'm_dad', brandName: '', genericName: '',
+  activeIngredients: [], dosage: '', frequency: '', scheduleType: 'regular',
+  timeSlots: ['morning'], startDate: '2024-01-10', isActive: true, checkInLogs: [],
+  ...over,
+});
+const amlodipine = mkMed({ id: 'med_dad_amlodipine', brandName: '络活喜', genericName: '苯磺酸氨氯地平片', activeIngredients: ['氨氯地平'] });
+const metformin = mkMed({ id: 'med_dad_metformin', brandName: '格华止', genericName: '盐酸二甲双胍片', activeIngredients: ['二甲双胍'], timeSlots: ['morning', 'evening'] });
+const aspirin = mkMed({ id: 'med_asp', brandName: '拜阿司匹灵', genericName: '阿司匹林肠溶片', activeIngredients: ['阿司匹林'] });
+const ibuprofen = mkMed({ id: 'med_ibu', brandName: '芬必得', genericName: '布洛芬缓释胶囊', activeIngredients: ['布洛芬'] });
+const warfarin = mkMed({ id: 'med_warf', brandName: '可密定', genericName: '华法林钠片', activeIngredients: ['华法林'] });
+const clarithromycin = mkMed({ id: 'med_clari', brandName: '克拉仙', genericName: '克拉霉素片', activeIngredients: ['克拉霉素'] });
+
+check(22, '络活喜在用 + 压氏达 → duplicate_ingredient critical（氨氯地平）', (() => {
+  const alerts = checkMedicationSafety({ brandName: '压氏达' }, [amlodipine], []);
+  const dup = alerts.find((a) => a.type === 'duplicate_ingredient');
+  return dup?.severity === 'critical' && dup.matchedIngredientOrClass === '氨氯地平';
+})());
+check(23, '仅通用名（无成分字段）也能经规则库识别重复成分', (() => {
+  const alerts = checkMedicationSafety({ brandName: '未知商品名', genericName: '苯磺酸氨氯地平片' }, [amlodipine], []);
+  return alerts.some((a) => a.type === 'duplicate_ingredient' && a.matchedIngredientOrClass === '氨氯地平');
+})());
+check(24, '青霉素类过敏成员 + 阿莫西林 → allergy critical', (() => {
+  const alerts = checkMedicationSafety({ brandName: '阿莫仙' }, [], ['青霉素类']);
+  const allergy = alerts.find((a) => a.type === 'allergy');
+  return allergy?.severity === 'critical' && allergy.matchedIngredientOrClass === '青霉素类';
+})());
+check(25, '青霉素类过敏 + 头孢克肟（头孢菌素类）→ 无过敏拦截', (() => {
+  const alerts = checkMedicationSafety({ brandName: '世福素' }, [], ['青霉素类']);
+  return !alerts.some((a) => a.type === 'allergy');
+})());
+check(26, '阿司匹林在用 + 布洛芬 → ddi warning', (() => {
+  const alerts = checkMedicationSafety({ brandName: '芬必得' }, [aspirin], []);
+  const ddi = alerts.find((a) => a.type === 'ddi');
+  return ddi?.severity === 'warning';
+})());
+check(27, '华法林 + 克拉霉素 → ddi critical（双向匹配）', (() => {
+  const a = checkMedicationSafety({ brandName: '克拉仙' }, [warfarin], []);
+  const b = checkMedicationSafety({ brandName: '可密定' }, [clarithromycin], []);
+  return a.some((x) => x.type === 'ddi' && x.severity === 'critical')
+    && b.some((x) => x.type === 'ddi' && x.severity === 'critical');
+})());
+check(28, '在用药互查：阿司匹林+布洛芬同服 → ddi；过敏成员在用阿莫西林 → allergy', (() => {
+  const pair = checkActiveMedications([aspirin, ibuprofen], []);
+  const amox = mkMed({ id: 'med_amox', brandName: '阿莫仙', genericName: '阿莫西林胶囊', activeIngredients: ['阿莫西林'], allergyClass: '青霉素类' });
+  const babyAlerts = checkActiveMedications([amox], ['青霉素类']);
+  return pair.some((a) => a.type === 'ddi' && a.severity === 'warning')
+    && babyAlerts.some((a) => a.type === 'allergy' && a.severity === 'critical');
+})());
+
+// ---------- 快照聚合 & 服药率 ----------
+const logs = (slots, dates) => dates.flatMap((date) => slots.map((slot) => ({ date, slot, takenAt: `${date}T08:00:00+08:00` })));
+const recentDates = ['2026-12-04', '2026-12-05', '2026-12-06', '2026-12-07', '2026-12-09', '2026-12-10'];
+const dadAmlodipine = { ...amlodipine, checkInLogs: logs(['morning'], recentDates) };
+const dadMetformin = { ...metformin, checkInLogs: logs(['morning', 'evening'], recentDates.slice(0, 5)) };
+const babyPrn = mkMed({
+  id: 'med_baby_ibuprofen', memberId: 'm_baby', brandName: '美林', genericName: '布洛芬混悬液',
+  activeIngredients: ['布洛芬'], scheduleType: 'prn', timeSlots: [], startDate: '2026-11-28',
+});
+check(29, 'PRN 排除服药率：宝宝 null；爸爸 16/21=76%（固定日期）', (() => {
+  const babyStats = computeMedStats([babyPrn], NOW);
+  const dadStats = computeMedStats([dadAmlodipine, dadMetformin], NOW);
+  return babyStats.adherence === null && dadStats.adherence === 76 && dadStats.pendingToday === 2;
+})());
+check(30, '爸爸快照聚合：age 62 / 3 条评估 / GLU 上升预警 / 2 种在用药 / 无安全警报', (() => {
+  const snap = buildDeterministicSnapshot(dad, dadLabs, [dadAmlodipine, dadMetformin], NOW);
+  const gluTrend = snap.trendAlerts.find((t) => t.canonicalId === 'GLU');
+  return snap.member.age === 62
+    && snap.labEvaluations.length === 3
+    && gluTrend?.trendAlert === 'rising_toward_limit'
+    && gluTrend.points.length === 3
+    && snap.activeMedications.length === 2
+    && snap.adherence7dPercent === 76
+    && snap.medicationSafetyAlerts.length === 0;
+})());
+
+console.log('----------------------------------------');
+console.log(`${passed}/${TOTAL} PASS`);
+if (failed > 0 || passed !== TOTAL) {
+  console.log(`${failed} FAILED`);
+  process.exit(1);
+}
