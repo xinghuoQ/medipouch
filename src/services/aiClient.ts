@@ -1,5 +1,5 @@
 import { db } from '../db/dexieDb';
-import type { DeterministicSnapshot } from '../types';
+import type { DeterministicSnapshot, MedicareImportedVisit } from '../types';
 
 export type CaptureDocType = 'drug_box' | 'lab_report' | 'visit_note';
 
@@ -127,6 +127,21 @@ export async function pdfLabExtract(payload: {
 }): Promise<PdfLabExtractResult> {
   const res = await postProxy({ action: 'pdf_lab_extract', ...payload });
   return (await res.json()) as PdfLabExtractResult;
+}
+
+export interface MedicareExtractResult {
+  sourceLabel: string;
+  year: string | null;
+  visits: MedicareImportedVisit[];
+  lowConfidenceFields: string[];
+}
+
+/** Action 4：国家医保局「连续用药管理」截图批量提取（发送已遮罩图）。 */
+export async function medicareHistoryExtract(
+  imageBase64: string,
+): Promise<MedicareExtractResult> {
+  const res = await postProxy({ action: 'medicare_history_extract', imageBase64 });
+  return (await res.json()) as MedicareExtractResult;
 }
 
 export interface ChatStreamOptions {

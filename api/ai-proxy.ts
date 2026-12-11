@@ -376,6 +376,160 @@ async function handlePdfLabExtract(
   return jsonResponse(200, result as unknown as Record<string, unknown>);
 }
 
+const MEDICARE_SYSTEM_PROMPT = `你是国家医保局「连续用药管理」页面截图的结构化提取引擎。只输出严格 JSON（不要 markdown、不要解释文字）。
+输出格式：
+{"sourceLabel":"国家医保局·连续用药管理","year":"页面所属年份如 2025，无法确定则 null","visits":[{"date":"YYYY-MM-DD","hospital":"医疗/药店机构名","department":"科室","visitType":"如 普通门诊/门诊慢特病/定点药店","drugs":[{"name":"药品名","spec":"规格如 5mg*7片","quantity":"数量如 2盒","insuranceClass":"甲类/乙类/自费，无法确定则 null","unitPrice":单价数值或null}]}],"lowConfidenceFields":["字段路径"]}
+
+硬性规则：
+1. 按截图从上到下提取每一次就诊/购药记录，一次一条 visits 元素，保持原文顺序，不要遗漏、不要合并。
+2. 读不清、被遮挡或不存在的字段一律置 null 或 ""（数值字段置 null），并把字段路径加入 lowConfidenceFields（数组元素用 visits[0].drugs[1].unitPrice 形式）。
+3. 严禁编造药名、日期、价格、数量；只提取截图上真实可见的内容。date 无法确定完整年月日时置 ""，不要猜测。
+4. 姓名、身份证号、社保卡号、就诊卡号等隐私字段不要提取。`;
+
+interface MedicareResult {
+  sourceLabel: string;
+  year: string | null;
+  visits: Array<{
+    date: string;
+    hospital: string;
+    department: string;
+    visitType: string;
+    drugs: Array<{
+      name: string;
+      spec: string;
+      quantity: string;
+      insuranceClass?: string;
+      unitPrice: number | null;
+    }>;
+  }>;
+  lowConfidenceFields: string[];
+}
+
+function parseMedicareJson(raw: string): MedicareResult | null {
+  let text = raw.trim();
+  const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/);
+  if (fence) text = fence[1].trim();
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null) return null;
+  const obj = parsed as Record<string, unknown>;
+  if (!Array.isArray(obj.visits)) return null;
+  const low = new Set<string>(
+    Array.isArray(obj.lowConfidenceFields)
+      ? obj.lowConfidenceFields.filter((k): k is string => typeof k === 'string')
+      : [],
+  );
+  const visits = obj.visits.map((rawVisit, vi) => {
+    const visit = (rawVisit ?? {}) as Record<string, unknown>;
+    const date = asNullableString(visit.date) ?? '';
+    const hospital = asNullableString(visit.hospital) ?? '';
+    if (!date) low.add(`visits[${vi}].date`);
+    if (!hospital) low.add(`visits[${vi}].hospital`);
+    const rawDrugs = Array.isArray(visit.drugs) ? visit.drugs : [];
+    if (rawDrugs.length === 0) low.add(`visits[${vi}].drugs`);
+    const drugs = rawDrugs.map((rawDrug, di) => {
+      const drug = (rawDrug ?? {}) as Record<string, unknown>;
+      const name = asNullableString(drug.name) ?? '';
+      if (!name) low.add(`visits[${vi}].drugs[${di}].name`);
+      const insuranceClass = asNullableString(drug.insuranceClass);
+      return {
+        name,
+        spec: asNullableString(drug.spec) ?? '',
+        quantity: asNullableString(drug.quantity) ?? '',
+        insuranceClass: insuranceClass ?? undefined,
+        unitPrice: asNullableNumber(drug.unitPrice),
+      };
+    });
+    return {
+      date,
+      hospital,
+      department: asNullableString(visit.department) ?? '',
+      visitType: asNullableString(visit.visitType) ?? '',
+      drugs,
+    };
+  });
+  return {
+    sourceLabel: '国家医保局·连续用药管理',
+    year: asNullableString(obj.year),
+    visits,
+    lowConfidenceFields: [...low],
+  };
+}
+
+async function handleMedicareHistoryExtract(
+  body: Record<string, unknown>,
+  config: UpstreamConfig,
+): Promise<Response> {
+  const imageBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64 : '';
+  if (!imageBase64) {
+    return jsonResponse(400, { error: 'BAD_REQUEST', message: '缺少截图数据' });
+  }
+  const imageUrl = imageBase64.startsWith('data:')
+    ? imageBase64
+    : `data:image/jpeg;base64,${imageBase64}`;
+
+  let upstream: Response;
+  try {
+    upstream = await fetch(`${config.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: config.vlmModel,
+        temperature: 0,
+        max_tokens: 4096,
+        messages: [
+          { role: 'system', content: MEDICARE_SYSTEM_PROMPT },
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: '这是国家医保局「连续用药管理」页面截图，请提取全部就诊/购药记录，按系统要求输出严格 JSON。',
+              },
+              { type: 'image_url', image_url: { url: imageUrl } },
+            ],
+          },
+        ],
+      }),
+    });
+  } catch {
+    return jsonResponse(502, {
+      error: 'UPSTREAM_NETWORK',
+      message: '无法连接 AI 服务，请检查网络后重试，或转为手动快速录入',
+    });
+  }
+
+  if (!upstream.ok) {
+    return jsonResponse(502, {
+      error: 'UPSTREAM_ERROR',
+      message: `AI 服务返回错误（${upstream.status}），请稍后重试或转为手动快速录入`,
+    });
+  }
+
+  const data = (await upstream.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const content = data.choices?.[0]?.message?.content ?? '';
+  const result = parseMedicareJson(content);
+  if (!result) {
+    return jsonResponse(502, {
+      error: 'BAD_MODEL_OUTPUT',
+      message: '医保记录提取结果格式异常，请重试或转为手动快速录入',
+    });
+  }
+  return jsonResponse(200, result as unknown as Record<string, unknown>);
+}
+
 const CHAT_SYSTEM_PROMPT = `你是「家医袋」健康信息整理助手。仅作健康信息整理与科普，不构成临床诊断或处方建议。
 硬性规则：
 1. 提供的 DeterministicSnapshot JSON 是唯一事实来源：所有数值、参考区间、正常/异常判定、趋势预警、用药安全警报均已在本地确定性计算完成。你只能转述与解释，严禁新增、修改或编造任何数值与判定。
@@ -533,6 +687,7 @@ export async function handleRequest(request: Request, env?: ProxyEnv): Promise<R
 
   if (body.action === 'vision_extract') return handleVisionExtract(body, config);
   if (body.action === 'pdf_lab_extract') return handlePdfLabExtract(body, config);
+  if (body.action === 'medicare_history_extract') return handleMedicareHistoryExtract(body, config);
   if (body.action === 'chat_stream') return handleChatStream(body, config);
   return jsonResponse(400, { error: 'BAD_REQUEST', message: '未知 action' });
 }

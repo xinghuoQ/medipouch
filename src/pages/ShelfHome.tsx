@@ -19,6 +19,7 @@ import {
   buildDeterministicSnapshot,
   computeMedStats,
 } from '../engine/snapshotBuilder';
+import { evaluateAntipyreticGuard } from '../engine/pediatricGuard';
 import type { Gender, MemberPouch } from '../types';
 
 interface ShelfHomeProps {
@@ -34,6 +35,7 @@ interface PouchSummary {
   pendingMeds: number;
   abnormal: number;
   rising: number;
+  dietaryCount: number;
 }
 
 const themes: Record<
@@ -94,6 +96,7 @@ function buildPouchSummary(
     rising: snapshot.trendAlerts.filter(
       (trend) => trend.trendAlert === 'rising_toward_limit',
     ).length,
+    dietaryCount: snapshot.dietaryWarnings.length,
   };
 }
 
@@ -503,6 +506,7 @@ export default function ShelfHome({
 }: ShelfHomeProps) {
   const [summaries, setSummaries] = useState<Record<string, PouchSummary>>({});
   const [vaccineBadges, setVaccineBadges] = useState<Record<string, number>>({});
+  const [coolingBadges, setCoolingBadges] = useState<Record<string, boolean>>({});
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
   const [pinTarget, setPinTarget] = useState<{
@@ -516,14 +520,17 @@ export default function ShelfHome({
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [meds, labs, upcomingVaccines] = await Promise.all([
+      const [meds, labs, upcomingVaccines, feverLogs] = await Promise.all([
         db.medications.toArray(),
         db.labRecords.toArray(),
         db.vaccines.where('status').equals('upcoming').toArray(),
+        db.feverMedLogs.toArray(),
       ]);
       if (cancelled) return;
       const next: Record<string, PouchSummary> = {};
       const badges: Record<string, number> = {};
+      const cooling: Record<string, boolean> = {};
+      const nowIso = new Date().toISOString();
       const year = new Date().getFullYear();
       const now = new Date();
       const todayStart = new Date(
@@ -538,6 +545,13 @@ export default function ShelfHome({
           labs.filter((lab) => lab.memberId === member.id),
         );
         if (year - member.birthYear < 14) {
+          const memberLogs = feverLogs.filter(
+            (log) => log.memberId === member.id,
+          );
+          cooling[member.id] = (['ibuprofen', 'acetaminophen'] as const).some(
+            (medClass) =>
+              !evaluateAntipyreticGuard(memberLogs, medClass, nowIso).canTakeNow,
+          );
           const dueDates = upcomingVaccines
             .filter((vaccine) => vaccine.memberId === member.id)
             .map((vaccine) => vaccine.dueDate)
@@ -552,6 +566,7 @@ export default function ShelfHome({
       }
       setSummaries(next);
       setVaccineBadges(badges);
+      setCoolingBadges(cooling);
     })();
     return () => {
       cancelled = true;
@@ -603,9 +618,10 @@ export default function ShelfHome({
           aria-label="查药/指南"
           title="查药/指南"
           data-knowledge-open
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white text-teal-700 ring-1 ring-teal-200 active:bg-teal-50"
+          className="flex h-11 shrink-0 items-center justify-center gap-1 rounded-xl bg-white px-2.5 text-teal-700 ring-1 ring-teal-200 active:bg-teal-50"
         >
           <BookOpen size={17} />
+          <span className="text-xs font-medium whitespace-nowrap">查药</span>
         </button>
         <button
           type="button"
@@ -660,6 +676,7 @@ export default function ShelfHome({
               pendingMeds: 0,
               abnormal: 0,
               rising: 0,
+              dietaryCount: 0,
             };
             const locked = isLocked(member);
             const age = currentYear - member.birthYear;
@@ -720,6 +737,24 @@ export default function ShelfHome({
                           )}
                         </div>
                         <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+                          {age >= 60 && (
+                            <span className="flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-800 ring-1 ring-amber-200">
+                              长辈守护
+                              {summary.dietaryCount > 0 && (
+                                <span>⚠️ {summary.dietaryCount}项禁忌</span>
+                              )}
+                            </span>
+                          )}
+                          {age < 14 && (
+                            <span className="flex items-center gap-1 rounded-full bg-sky-100 px-2 py-0.5 font-medium text-sky-700 ring-1 ring-sky-200">
+                              儿童专属
+                            </span>
+                          )}
+                          {age < 14 && coolingBadges[member.id] && (
+                            <span className="flex items-center gap-1 rounded-full bg-orange-50 px-2 py-0.5 font-medium text-orange-700 ring-1 ring-orange-200">
+                              🌡️ 退烧药冷却中
+                            </span>
+                          )}
                           {vaccineBadges[member.id] != null && (
                             <span className="flex items-center gap-1 rounded-full bg-sky-100 px-2 py-0.5 font-medium text-sky-700 ring-1 ring-sky-200">
                               💉{' '}

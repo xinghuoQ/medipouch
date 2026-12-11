@@ -246,7 +246,7 @@ export default function SettingsDrawer({
     try {
       if (confirmAction === 'reset') {
         await resetToDefaultData();
-        setDataNotice('已恢复默认一家四口档案');
+        setDataNotice('已恢复默认五口示例家庭数据');
       } else {
         await clearAllData();
         setDataNotice('已清空全部档案数据');
@@ -466,7 +466,7 @@ export default function SettingsDrawer({
               className="flex h-11 items-center justify-center gap-1.5 rounded-xl bg-white text-xs font-medium text-slate-700 ring-1 ring-slate-200 active:bg-slate-100"
             >
               <RotateCcw size={15} />
-              恢复默认档案
+              恢复默认示例家庭数据
             </button>
             <button
               type="button"
@@ -568,15 +568,15 @@ export default function SettingsDrawer({
           className="fixed inset-0 z-[60] flex items-end justify-center bg-slate-900/45 p-4 pb-[calc(env(safe-area-inset-bottom)+1rem)] backdrop-blur-sm sm:items-center"
           role="dialog"
           aria-modal="true"
-          aria-label={confirmAction === 'reset' ? '确认恢复默认档案' : '确认清空全部数据'}
+          aria-label={confirmAction === 'reset' ? '确认恢复默认示例家庭数据' : '确认清空全部数据'}
         >
           <div className="relative w-full max-w-sm rounded-3xl bg-white p-5 shadow-2xl">
             <h2 className="text-base font-semibold text-slate-900">
-              {confirmAction === 'reset' ? '恢复默认档案？' : '清空全部数据？'}
+              {confirmAction === 'reset' ? '恢复默认示例家庭数据？' : '清空全部数据？'}
             </h2>
             <p className="mt-1 text-[11px] leading-5 text-slate-500">
               {confirmAction === 'reset'
-                ? '将删除现有全部档案，并恢复默认的一家四口示例家庭档案。此操作不可撤销。'
+                ? '将删除现有全部档案，并恢复默认的五口三代同堂示例家庭数据（奶奶/爸爸/妈妈/宝宝/我）。此操作不可撤销。'
                 : '将删除本机全部家人档案、用药、化验与就诊记录，且不再自动初始化。此操作不可撤销。'}
             </p>
             <div className="mt-4 grid grid-cols-2 gap-2">

@@ -1,6 +1,7 @@
 import Dexie, { type EntityTable } from 'dexie';
 import type {
   FeverMedLog,
+  FollowUpPhoto,
   LabRecord,
   MedicationRecord,
   MemberPouch,
@@ -24,6 +25,7 @@ export class MediPouchDb extends Dexie {
   symptoms!: EntityTable<SymptomRecord, 'id'>;
   vaccines!: EntityTable<VaccineRecord, 'id'>;
   feverMedLogs!: EntityTable<FeverMedLog, 'id'>;
+  followUpPhotos!: EntityTable<FollowUpPhoto, 'id'>;
   appSettings!: EntityTable<AppSetting, 'key'>;
 
   constructor() {
@@ -52,6 +54,10 @@ export class MediPouchDb extends Dexie {
             member.transfusions ??= [];
           }),
       );
+    // V4：三阶段复诊照片表；用药记录新增可选 course/efficacyNote/sourceType（向后兼容，无需迁移）
+    this.version(3).stores({
+      followUpPhotos: 'id, memberId, stage, takenDate',
+    });
   }
 }
 

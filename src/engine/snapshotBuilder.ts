@@ -1,12 +1,21 @@
 import type {
+  AntipyreticGuardStatus,
   DeterministicSnapshot,
+  DietaryWarningItem,
+  FeverMedLog,
+  FollowUpPhoto,
+  FollowUpScene,
   LabRecord,
   MedicationRecord,
   MemberPouch,
+  SafetyAlert,
   SymptomRecord,
+  VaccineRecord,
+  VisitRecord,
 } from '../types';
 import { evaluateLabItem } from './labEvaluator';
 import { buildTrendAlerts } from './trendAnalyzer';
+import { evaluateAntipyreticGuard } from './pediatricGuard';
 import {
   checkActiveMedications,
   collectDietaryWarnings,
@@ -147,5 +156,317 @@ export function buildDeterministicSnapshot(
     adherence7dPercent: stats.adherence,
     dietaryWarnings: collectDietaryWarnings(meds),
     recentSymptoms,
+  };
+}
+
+/* ================= V4-M2：8 模块《复诊病情摘要》确定性 payload ================= */
+
+export const FOLLOW_UP_APPEAL_OPTIONS = [
+  '评估当前疗效',
+  '咨询能否减停药',
+  '疑似药物不良反应',
+  '开具慢病续方',
+  '复查异常指标',
+] as const;
+
+export interface FollowUpTimelineNode {
+  key: string;
+  label: string;
+  date: string | null;
+  detail: string;
+}
+
+export interface FollowUpTreatmentItem {
+  id: string;
+  brandName: string;
+  genericName: string;
+  dosage: string;
+  frequency: string;
+  scheduleType: 'regular' | 'prn';
+  startDate: string;
+  course?: string;
+  efficacyNote?: string;
+}
+
+export interface FollowUpSummaryPayload {
+  scene: FollowUpScene;
+  generatedAt: string;
+  member: DeterministicSnapshot['member'] & {
+    relation: string;
+    bloodType?: string;
+  };
+  /** 自动生成的主诉（近 7 天症状聚合） */
+  chiefComplaintAuto: string;
+  /** 实际展示主诉：患者快捷编辑优先，否则用自动文案 */
+  chiefComplaint: string;
+  timeline: FollowUpTimelineNode[];
+  abnormalLabs: DeterministicSnapshot['labEvaluations'];
+  trendAlerts: DeterministicSnapshot['trendAlerts'];
+  feverCurve: { recordedAt: string; temperature: number }[];
+  antipyreticStatus: AntipyreticGuardStatus[];
+  nextVaccine: {
+    vaccineName: string;
+    doseLabel: string;
+    dueDate: string;
+    daysLeft: number;
+  } | null;
+  treatments: FollowUpTreatmentItem[];
+  photos: FollowUpPhoto[];
+  hasPhotos: boolean;
+  triggers: string[];
+  dietaryWarnings: DietaryWarningItem[];
+  safetyAlerts: SafetyAlert[];
+  careNotes: string[];
+  appealOptions: string[];
+  adherence7dPercent: number | null;
+}
+
+/** 默认复诊场景：<14 岁儿科，否则通用/慢病。皮肤科由用户手动切换。 */
+export function resolveDefaultScene(age: number): FollowUpScene {
+  return age < 14 ? 'pediatric' : 'general';
+}
+
+function toDateOnly(date: Date): string {
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+/**
+ * 8 模块《复诊病情摘要》单一事实来源：全部字段由本地 IndexedDB 记录
+ * 经确定性规则计算，LLM 不参与任何临床条目生成。
+ */
+export function buildFollowUpSummary(
+  member: MemberPouch,
+  labs: LabRecord[],
+  meds: MedicationRecord[],
+  visits: VisitRecord[],
+  options: {
+    now?: Date;
+    symptoms?: SymptomRecord[];
+    scene?: FollowUpScene;
+    photos?: FollowUpPhoto[];
+    feverLogs?: FeverMedLog[];
+    vaccines?: VaccineRecord[];
+    chiefComplaintOverride?: string;
+  } = {},
+): FollowUpSummaryPayload {
+  const now = options.now ?? new Date();
+  const age = now.getFullYear() - member.birthYear;
+  const scene = options.scene ?? resolveDefaultScene(age);
+  const snapshot = buildDeterministicSnapshot(
+    member,
+    labs,
+    meds,
+    now,
+    options.symptoms ?? [],
+  );
+
+  // 02 主诉：近 7 天症状 → 核心症状 + 程度 + 持续天数 + 峰值体温
+  const recent = snapshot.recentSymptoms;
+  let chiefComplaintAuto = '近 7 天无新增症状记录';
+  if (recent.length > 0) {
+    const parts: string[] = [];
+    const seen = new Set<string>();
+    for (const symptom of recent) {
+      if (seen.has(symptom.symptomName)) continue;
+      seen.add(symptom.symptomName);
+      const sameName = recent.filter(
+        (item) => item.symptomName === symptom.symptomName,
+      );
+      const earliest = Math.min(
+        ...sameName.map((item) => Date.parse(item.recordedAt)),
+      );
+      const days = Math.max(
+        1,
+        Math.ceil((now.getTime() - earliest) / 86400000),
+      );
+      const temps = sameName
+        .map((item) => item.temperature)
+        .filter((value): value is number => value != null);
+      const peak = temps.length > 0 ? Math.max(...temps) : null;
+      parts.push(
+        `${symptom.symptomName}（程度 ${symptom.severity}/10，约 ${days} 天${
+          peak != null ? `，最高体温 ${peak}℃` : ''
+        }）`,
+      );
+      if (parts.length >= 2) break;
+    }
+    chiefComplaintAuto = parts.join('；');
+  }
+  const override = options.chiefComplaintOverride?.trim();
+  const chiefComplaint = override || chiefComplaintAuto;
+
+  // 03 病程时间轴：初诊/发病 → 确诊 → 治疗 → 随访/调药 → 本次复诊
+  const sortedVisits = [...visits].sort((a, b) =>
+    a.visitDate.localeCompare(b.visitDate),
+  );
+  const firstVisit = sortedVisits[0] ?? null;
+  const diagnosedVisit =
+    sortedVisits.find((visit) => visit.diagnosis.trim().length > 0) ?? null;
+  const lastVisit =
+    sortedVisits.length >= 2 ? sortedVisits[sortedVisits.length - 1] : null;
+  const medStartDates = snapshot.activeMedications
+    .map((med) => med.startDate)
+    .filter(Boolean)
+    .sort();
+  const timeline: FollowUpTimelineNode[] = [
+    {
+      key: 'onset',
+      label: '初诊/发病',
+      date: firstVisit?.visitDate ?? null,
+      detail: firstVisit
+        ? `${firstVisit.hospital} ${firstVisit.department}`.trim()
+        : '未记录',
+    },
+    {
+      key: 'diagnosis',
+      label: '确诊',
+      date: diagnosedVisit?.visitDate ?? null,
+      detail: diagnosedVisit?.diagnosis ?? '未记录',
+    },
+    {
+      key: 'treatment',
+      label: '治疗',
+      date: medStartDates[0] ?? null,
+      detail:
+        snapshot.activeMedications.length > 0
+          ? `${snapshot.activeMedications.length} 种在服药物`
+          : '未记录',
+    },
+    {
+      key: 'follow_up',
+      label: '随访/调药',
+      date: lastVisit?.visitDate ?? null,
+      detail: lastVisit
+        ? `${lastVisit.hospital}·${lastVisit.diagnosis || lastVisit.department}`
+        : '未记录',
+    },
+    {
+      key: 'current',
+      label: '本次复诊',
+      date: toDateOnly(now),
+      detail: '今天（自动生成）',
+    },
+  ];
+
+  // 04 核心指标：异常检验（同名去重取最新）+ 非稳定趋势
+  const seenLab = new Set<string>();
+  const abnormalLabs = snapshot.labEvaluations
+    .filter(
+      (item) =>
+        item.status === 'high' ||
+        item.status === 'low' ||
+        item.status === 'red_flag',
+    )
+    .sort((a, b) => b.testDate.localeCompare(a.testDate))
+    .filter((item) => {
+      const key = item.canonicalId ?? item.rawName;
+      if (seenLab.has(key)) return false;
+      seenLab.add(key);
+      return true;
+    })
+    .slice(0, 4);
+  const trendAlerts = snapshot.trendAlerts
+    .filter((trend) => trend.trendAlert !== 'stable')
+    .slice(0, 3);
+
+  // 04 儿科：体温曲线 + 退烧冷却状态 + 下一针疫苗倒计时
+  const feverCurve = recent
+    .filter((symptom) => symptom.temperature != null)
+    .map((symptom) => ({
+      recordedAt: symptom.recordedAt,
+      temperature: symptom.temperature as number,
+    }))
+    .sort((a, b) => a.recordedAt.localeCompare(b.recordedAt));
+  const feverLogs = options.feverLogs ?? [];
+  const antipyreticStatus = (
+    ['ibuprofen', 'acetaminophen'] as const
+  ).map((medClass) =>
+    evaluateAntipyreticGuard(feverLogs, medClass, now.toISOString()),
+  );
+  const todayStart = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+  ).getTime();
+  const upcomingVaccine = (options.vaccines ?? [])
+    .filter((vaccine) => vaccine.status === 'upcoming' && !vaccine.completedDate)
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate))[0];
+  const nextVaccine = upcomingVaccine
+    ? {
+        vaccineName: upcomingVaccine.vaccineName,
+        doseLabel: upcomingVaccine.doseLabel,
+        dueDate: upcomingVaccine.dueDate,
+        daysLeft: Math.max(
+          0,
+          Math.ceil(
+            (Date.parse(`${upcomingVaccine.dueDate}T00:00:00`) - todayStart) /
+              86400000,
+          ),
+        ),
+      }
+    : null;
+
+  // 05 治疗记录：在服药物（定时优先），含疗程与疗效反馈
+  const treatments: FollowUpTreatmentItem[] = [...snapshot.activeMedications]
+    .sort((a, b) => {
+      if (a.scheduleType !== b.scheduleType) {
+        return a.scheduleType === 'regular' ? -1 : 1;
+      }
+      return a.startDate.localeCompare(b.startDate);
+    })
+    .map((med) => ({
+      id: med.id,
+      brandName: med.brandName,
+      genericName: med.genericName,
+      dosage: med.dosage,
+      frequency: med.frequency,
+      scheduleType: med.scheduleType,
+      startDate: med.startDate,
+      course: med.course,
+      efficacyNote: med.efficacyNote,
+    }));
+
+  // 06 照片对比
+  const photos = [...(options.photos ?? [])].sort((a, b) =>
+    a.takenDate.localeCompare(b.takenDate),
+  );
+
+  // 07 诱因 + 饮食禁忌 + 护理备注（近期医嘱）
+  const triggers = [
+    ...new Set(
+      recent
+        .map((symptom) => symptom.trigger?.trim())
+        .filter((trigger): trigger is string => Boolean(trigger)),
+    ),
+  ];
+  const careNotes = [...sortedVisits]
+    .reverse()
+    .map((visit) => visit.doctorAdvice?.trim())
+    .filter((advice): advice is string => Boolean(advice))
+    .slice(0, 2);
+
+  return {
+    scene,
+    generatedAt: now.toISOString(),
+    member: { ...snapshot.member, relation: member.relation, bloodType: member.bloodType },
+    chiefComplaintAuto,
+    chiefComplaint,
+    timeline,
+    abnormalLabs,
+    trendAlerts,
+    feverCurve,
+    antipyreticStatus,
+    nextVaccine,
+    treatments,
+    photos,
+    hasPhotos: photos.length > 0,
+    triggers,
+    dietaryWarnings: snapshot.dietaryWarnings,
+    safetyAlerts: snapshot.medicationSafetyAlerts,
+    careNotes,
+    appealOptions: [...FOLLOW_UP_APPEAL_OPTIONS],
+    adherence7dPercent: snapshot.adherence7dPercent,
   };
 }

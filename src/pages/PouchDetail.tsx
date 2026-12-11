@@ -693,6 +693,129 @@ function SymptomEditorModal({
   );
 }
 
+/** V4：疗效及停药/不良反应反馈编辑（同步疗程与开始日期，供复诊摘要 05 模块消费）。 */
+function MedEfficacyModal({
+  med,
+  onClose,
+  onSaved,
+}: {
+  med: MedicationRecord;
+  onClose: () => void;
+  onSaved: () => void | Promise<void>;
+}) {
+  const [efficacyNote, setEfficacyNote] = useState(med.efficacyNote ?? '');
+  const [course, setCourse] = useState(med.course ?? '');
+  const [startDate, setStartDate] = useState(med.startDate);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const handleSave = async () => {
+    if (!startDate) {
+      setError('请选择开始日期');
+      return;
+    }
+    setSaving(true);
+    try {
+      await db.medications.update(med.id, {
+        efficacyNote: efficacyNote.trim() || undefined,
+        course: course.trim() || undefined,
+        startDate,
+      });
+      await onSaved();
+      onClose();
+    } catch {
+      setError('保存失败，请重试');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/45 backdrop-blur-sm sm:items-center"
+      role="dialog"
+      aria-modal="true"
+      aria-label="编辑疗效反馈"
+      data-med-efficacy-form
+    >
+      <div className="max-h-[88dvh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-4 pb-[calc(env(safe-area-inset-bottom)+1rem)] shadow-2xl sm:rounded-3xl">
+        <div className="flex items-center justify-between">
+          <h2 className="text-base font-semibold text-slate-900">
+            疗效反馈 · {med.brandName}
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭"
+            className="flex h-11 w-11 items-center justify-center rounded-xl text-slate-400 active:bg-slate-100"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="mt-2 space-y-3">
+          <Field label="疗效及停药/不良反应反馈（患者自述）">
+            <textarea
+              value={efficacyNote}
+              onChange={(event) => setEfficacyNote(event.target.value)}
+              rows={3}
+              placeholder="如：LDL-C 由 3.4 降至 1.72，无肌肉酸痛"
+              data-efficacy-note
+              className={textareaClass}
+            />
+          </Field>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="疗程（选填）">
+              <input
+                value={course}
+                onChange={(event) => setCourse(event.target.value)}
+                placeholder="如：长期维持、14天疗程"
+                data-med-course
+                className={inputClass}
+              />
+            </Field>
+            <Field label="开始日期 *">
+              <input
+                type="date"
+                value={startDate}
+                onChange={(event) => {
+                  setStartDate(event.target.value);
+                  setError('');
+                }}
+                className={inputClass}
+              />
+            </Field>
+          </div>
+          {error && (
+            <p role="alert" className="text-xs text-red-600">
+              {error}
+            </p>
+          )}
+        </div>
+
+        <div className="mt-4 flex gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-12 flex-1 rounded-2xl bg-slate-100 text-sm font-medium text-slate-600 active:bg-slate-200"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleSave()}
+            disabled={saving}
+            data-efficacy-save
+            className="h-12 flex-[1.4] rounded-2xl bg-teal-600 text-sm font-semibold text-white shadow-sm shadow-teal-600/25 active:bg-teal-700 disabled:opacity-60"
+          >
+            {saving ? '保存中…' : '保存'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function PouchDetail({
   member,
   onBack,
@@ -718,6 +841,7 @@ export default function PouchDetail({
     'visits',
   );
   const [symptomEditorOpen, setSymptomEditorOpen] = useState(false);
+  const [medEditor, setMedEditor] = useState<MedicationRecord | null>(null);
 
   const age = new Date().getFullYear() - member.birthYear;
   const isPediatric = age < 14;
@@ -1232,7 +1356,7 @@ export default function PouchDetail({
               <div className="mt-2 flex items-center justify-between">
                 <div>
                   <h2 className={`font-semibold ${sectionTitle}`}>症状日记</h2>
-                  <p className={subText}>按记录时间倒序，近 7 天进入复诊一页纸</p>
+                  <p className={subText}>按记录时间倒序，近 7 天进入复诊病情摘要</p>
                 </div>
                 <button
                   type="button"
@@ -1509,7 +1633,22 @@ export default function PouchDetail({
                       </div>
                       <p className="mt-1 text-xs text-slate-500">
                         {med.frequency}
+                        {med.course ? ` · ${med.course}` : ''}
                       </p>
+                      {med.efficacyNote && (
+                        <p className="mt-1 rounded-lg bg-teal-50 px-2 py-1 text-[11px] leading-4 text-teal-700">
+                          疗效反馈：{med.efficacyNote}
+                        </p>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setMedEditor(med)}
+                        data-med-efficacy-edit={med.id}
+                        className="mt-1.5 flex min-h-11 items-center gap-1 rounded-xl bg-slate-50 px-3 text-xs font-medium text-slate-600 ring-1 ring-slate-200 active:bg-slate-100"
+                      >
+                        <Pencil size={13} />
+                        疗效反馈
+                      </button>
                       <div className="mt-2 flex flex-wrap gap-1.5">
                         {slots.map((slot) => {
                           const taken = med.checkInLogs.some(
@@ -1571,7 +1710,22 @@ export default function PouchDetail({
                     </div>
                     <p className="mt-1 text-xs text-slate-500">
                       {med.dosage} · {med.frequency}
+                      {med.course ? ` · ${med.course}` : ''}
                     </p>
+                    {med.efficacyNote && (
+                      <p className="mt-1 rounded-lg bg-teal-50 px-2 py-1 text-[11px] leading-4 text-teal-700">
+                        疗效反馈：{med.efficacyNote}
+                      </p>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setMedEditor(med)}
+                      data-med-efficacy-edit={med.id}
+                      className="mt-1.5 flex min-h-11 items-center gap-1 rounded-xl bg-slate-50 px-3 text-xs font-medium text-slate-600 ring-1 ring-slate-200 active:bg-slate-100"
+                    >
+                      <Pencil size={13} />
+                      疗效反馈
+                    </button>
                   </li>
                 ))}
               </ul>
@@ -1603,6 +1757,15 @@ export default function PouchDetail({
           meds={meds}
           visit={visitEditor.visit}
           onClose={() => setVisitEditor(null)}
+          onSaved={load}
+        />
+      )}
+
+      {medEditor && (
+        <MedEfficacyModal
+          key={medEditor.id}
+          med={medEditor}
+          onClose={() => setMedEditor(null)}
           onSaved={load}
         />
       )}

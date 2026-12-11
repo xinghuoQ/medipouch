@@ -691,3 +691,260 @@ M2 pediatric probe: ALL PASS
 - 已完成：verify_rules.mjs 扩至 38 条断言（31 布洛芬 2h 冷却拦截剩余 240min；32 布洛芬 6.5h 可服；33 对乙酰氨基酚 24h 4 次锁优先于冷却；34 对乙酰氨基酚 4.5h/2 次可服；35 collectDietaryWarnings 他汀忌西柚+头孢严禁饮酒；36 快照含 surgeries/transfusions/dietaryWarnings；37 近 7 天症状含入/8 天前排除；38 redactPii 身份证/手机号/姓名全脱敏）；types.ts DeterministicSnapshot.member 与 snapshotBuilder 补 surgeries/transfusions；ui_probe.mjs 新增 13 项 V3 探针（零大字、疫苗徽章、爸爸禁忌卡+症状日记 tab、宝宝冷却卡、查药抽屉+压氏达×爸爸红卡/阿莫仙×宝宝过敏红卡、PDF accept、各屏零溢出），截图新增 09_dad_dietary/10_baby_pediatric/11_knowledge_check。
 - 验证记录：npm run build 退出码 0（✓ built，PWA precache 17 entries 1526.87 KiB）；node scripts/verify_rules.mjs → 38/38 PASS；node scripts/ui_probe.mjs → 45/45 PASS（firstPouchTop=122，consoleErrors=0，pageErrors=0，PNG 导出 716x1574）。
 - 重部署：TRAE FunctionWeb 站点「家医袋」（37owa3x8i73ezqh4frx）部署 dep_6b1ac6f078abc91c644b2bf6 终态 succeeded（43s，progress 100%，截图已刷新），线上地址 https://37owa3x8i73ezqh4frx.traesite.cn（所有人可见）。自包含包：dist 前端 + server.mjs（Node 20 内置模块，0.0.0.0:8000）+ 编译后 ai-proxy.js（含 pdf_lab_extract）。V3 全模块（M0–M6）至此完成。
+
+---
+
+## V4-M1 — 5 口三代富家庭数据集（新增奶奶 78F + 全员富化）✅
+
+**完成日期**: 2026-12-11
+**状态**: DoD 全部通过（含 V3→V4 旧库升级浏览器实测 14/14）
+
+### 已完成
+
+- `types.ts`：`MedicationRecord` 新增可选 `course` / `efficacyNote` / `sourceType`（`startDate` 已有）；新增 V4 契约 `FollowUpPhotoStage` / `FollowUpPhoto` / `FollowUpScene` / `FollowUpAppealState` / `MedicareImportedDrug` / `MedicareImportedVisit`。
+- `dexieDb.ts`：`version(3).stores({ followUpPhotos: 'id, memberId, stage, takenDate' })`，用药新字段向后兼容无需迁移。
+- `drugRulesDb.json`：version 4.0，**94 药**（新增瑞舒伐他汀钙片「可定/瑞旨」含西柚+限酒禁忌、他克莫司软膏「普特彼」外用、生理性海盐水鼻喷雾剂「诺斯清」）；维生素D滴剂 brandNames 补「维生素D3软胶囊」；新增 **DDI032 阿司匹林+氯吡格雷**（warning，双联抗栓出血风险）→ 32 对 DDI。
+- `demoSeed.ts`：`SEED_VERSION='v4.0'`；新增 `enrichV4Data()` 每次启动幂等运行——全部 V4 记录用 `seed-v4-*` 固定主键 `putIfAbsent`（缺失才写入，绝不覆盖用户记录）：
+  - **奶奶（m_grandma，1948 年生 78 岁女，奶黄主题）**：B 型 / 头孢类抗生素过敏 / 冠心病支架术后+2型糖尿病+骨质疏松+阵发性房颤 / 2 条手术史+备血史；5 种在用药（拜阿司匹灵/波立维/可定/二甲双胍缓释片/钙尔奇D，均含 startDate+course+efficacyNote）；4 次纵贯就诊（心内/内分泌/骨科/眼科）；LDL-C 3 点 3.40→2.15→1.72 + HbA1c 3 点 7.8→7.1→6.8 + 空腹血糖 6.6 + 血红蛋白 112（偏低）；2 条 7 天内症状（头晕 4/10 起身过快、心悸 3/10 睡眠欠佳）；4 条家庭体征（2 血压+2 血糖）。
+  - **爸爸**：既有 3 药无损补 course/efficacyNote + 新增第 4 药阿司匹林；补 2 次就诊（体检中心年检、社区医院续方，合计 4 次）；尿酸 452 偏高 + 甘油三酯 2.15 偏高；补 2 条家庭血压（合计 4 条）；2 条 7 天内症状（后颈发紧头胀 4/10、晚餐后泛酸 2/10）。
+  - **妈妈**：补磺胺类药物过敏 / 2017 腹腔镜子宫肌瘤剔除术 / 无输血史 / 甲减慢病标签；3 药（优甲乐 50μg qd 含 TSH 回落 efficacyNote、立普妥 10mg qn、维生素D3软胶囊）；3 次就诊（内分泌甲功/体检随访/皮肤科面部湿疹）；TSH 3 点 6.8→5.1→4.6 + LDL-C 3.85 偏高；2 条 7 天内症状（面部泛红脱屑瘙痒 4/10、乏力畏寒 3/10）。
+  - **宝宝**：双退烧日志对照——布洛芬 2h 前（红色冷却锁）+ 对乙酰氨基酚 8h 前（绿色可服，>16h 自动重锚）；6 剂 EPI（4 done + 白破+7 天 / 四价流感+21 天 upcoming）；6 点生长曲线（补 99/103/107cm 三个早期点与 V3 112/115/118 衔接）；3 次就诊（本次发热+过敏性鼻炎复查+支原体肺炎康复随访）；3 条发热症状 38.9→37.4→38.6℃；新增海盐水鼻喷雾剂护理药。
+  - **我（PIN 1234）**：2 次就诊（皮肤科脂溢性皮炎初诊、校医院过敏性鼻炎复查）；氯雷他定 10mg qn + 他克莫司软膏外用（均含 efficacyNote）；2 条 7 天内症状；1 套全正常年度体检化验。
+  - 演示症状/退烧日志 note='演示样例' 过期重锚（症状>5 天、APAP>16h），保证 7 天窗口与冷却演示长期可见。
+- `SettingsDrawer.tsx`：重置按钮改「恢复默认示例家庭数据」（五口三代同堂），确认弹窗/成功提示同步更新；`DATA_TABLES` 扩至 9 张（含 followUpPhotos）。
+- `ShelfHome.tsx` 无结构改动：5 袋自动渲染（奶奶占用奶黄主题，宝宝保持天空蓝）。
+
+### 验证记录
+
+`npm run build`（`tsc --noEmit && vite build`）退出码 0：
+
+```text
+✓ built in 2.42s
+dist/assets/index-CPzGzJfS.js   1,082.95 kB │ gzip: 317.93 kB
+PWA precache 17 entries (1548.64 KiB)
+```
+
+`node scripts/verify_rules.mjs` 退出码 0：`38/38 PASS`。
+
+`node scripts/ui_probe.mjs`：`42/45 PASS`，firstPouchTop=122，consoleErrors=0，pageErrors=0，各屏 0 横向溢出。3 项 FAIL 均为 V3 旧期望（`cards===4` ×2、设置抽屉断言旧文案「恢复默认档案」），实测 cards=5 正确，探针断言按 spec 于 V4-M5 统一更新。
+
+**V3→V4 升级实测**（临时 Playwright 探针，Edge headless 390×844 + vite preview 4179）14/14 PASS：
+
+```text
+PASS 全新播种 5 袋
+PASS V3→V4 升级后 5 袋（新增奶奶） — cards=5
+PASS 奶奶 78 岁卡片渲染 / 宝宝疫苗徽章仍在
+PASS seedVersion 升级到 v4.0
+PASS 奶奶成员 + 5 药写入 — meds=5
+PASS 爸爸旧药无损补 efficacyNote
+PASS 妈妈补磺胺类药物过敏
+PASS 宝宝 6 疫苗 / 生长曲线 6 点（12 条）/ 双退烧日志 2 条
+PASS 二次加载 seed-v4 记录数不变（无重复） — 61 -> 61
+PASS consoleErrors === 0 / pageErrors === 0
+V4-M1 upgrade probe: 14/14 PASS
+```
+
+## V4-M2 — 8 模块《复诊病情摘要》+ 皮肤科身体图 + 三阶段照片对比 ✅
+
+### 改动
+
+- `src/engine/snapshotBuilder.ts`：新增 `buildFollowUpSummary()`（8 模块确定性 payload 单一事实来源）与 `resolveDefaultScene()`（<14 → pediatric，否则 general）、`FOLLOW_UP_APPEAL_OPTIONS` 常量。全部临床条目由 IndexedDB 记录确定性计算：
+  - 02 主诉自动聚合近 7 天症状（核心症状+程度 x/10+持续天数+峰值体温），支持患者快捷编辑覆盖；
+  - 03 五节点时间轴（初诊/发病→确诊→治疗→随访/调药→本次复诊）由 visits + 用药 startDate 填充；
+  - 04 场景化：通用=异常指标+趋势 Sparkline；儿科=体温曲线（38.5℃ 参考线）+ 双退烧 24h 安全锁 + 下一针疫苗倒计时 + 红旗提醒；皮肤科=身体图选区；
+  - 05 治疗记录含 course/startDate/efficacyNote + CDSS 安全警报横幅；06 `hasPhotos` 标记；07 诱因+饮食禁忌+近期医嘱；08 五项诉求 chips。
+- `src/components/DermBodyMapSvg.tsx`（新建）：纯内联 hex SVG 面部/身体选区（额头/双颊/鼻翼/下颌/躯干/四肢），键盘可达（role=button + Enter/Space），导出模式静态呈现；`DERM_SYMPTOMS`（泛红/脱屑/丘疹/瘙痒）。
+- `src/components/FollowUpSummaryCard.tsx`（新建）：8 模块卡片，全内联样式保证长图导出；04+05 `auto-fit minmax(280px,1fr)` 宽画布并排/窄屏堆叠；主诉快捷编辑、诉求多选+自定义一行；三阶段照片（治疗前/治疗期间/目前状态）客户端压缩 JPEG ≤300KB（质量 0.8→0.4 递降+尺寸递缩）存 `followUpPhotos`（固定 id `fup_{memberId}_{stage}` 可更换/删除）；**0 照片时导出/打印完全隐藏 06 模块**，编辑态仅显示「+ 添加三阶段对比照」紧凑开关；页脚免责声明「患者自述整理摘要，非正式医疗病历，不包含实际诊断结论」。
+- `src/pages/HospitalHub.tsx`：替换 V3 一页纸为 FollowUpSummaryCard；顶部三场景切换（通用/慢病复诊|儿科复诊|皮肤科复诊，成员切换自动回默认场景）；数据加载扩至 visits/followUpPhotos/feverMedLogs/vaccines；PNG 导出沿用 html-to-image `pixelRatio:2`（等效 spec scale:2，零新增依赖），导出前进入 exporting 模式（交互控件转纯文本、空 06 隐藏）；保留成员选择/PIN 锁/ICE 急救卡。
+- `src/pages/PouchDetail.tsx`：新增 `MedEfficacyModal`（疗效反馈/疗程/开始日期，写回 db.medications），定时与 PRN 药行均加「疗效反馈」编辑按钮（min-h-11）+ 已有疗效反馈内联展示；症状 tab 副标题文案同步「复诊病情摘要」。
+- `scripts/ui_probe.mjs`：仅导航等待文案 `复诊一页纸`→`复诊病情摘要`（最小适配，其余断言按 spec 留待 M5）。
+
+### 验证记录
+
+`npm run build`（`tsc --noEmit && vite build`）退出码 0：
+
+```text
+✓ built in 2.05s
+dist/assets/index-xGjPnKgP.js   1,104.28 kB │ gzip: 324.42 kB
+PWA precache 17 entries (1569.67 KiB)
+```
+
+`node scripts/verify_rules.mjs` 退出码 0：`38/38 PASS`（44 断言按 spec 于 M5 扩展）。
+
+`node scripts/ui_probe.mjs`：`42/45 PASS`，firstPouchTop=122，consoleErrors=0，pageErrors=0，各屏 0 横向溢出；PNG 长图 716×3820（8 模块完整、Sparkline 3 点+参考虚线在位）。3 项 FAIL 仍为 V3 旧期望（`cards===4` ×2、设置抽屉旧文案），M5 统一更新。
+
+**M2 专项临时探针**（Edge headless 390×844 + vite preview 4174）26/26 PASS：
+
+```text
+PASS 爸爸默认场景=通用/慢病
+PASS 0照片编辑态显示 7 模块（06 隐藏） — 01,02,03,04,05,07,08
+PASS 紧凑添加照片开关可见
+PASS 爸爸治疗记录含络活喜+疗效反馈
+PASS 爸爸时间轴5节点
+PASS 主诉快捷编辑生效
+PASS 诉求chip选中
+PASS 展开后 06 模块出现
+PASS 照片客户端压缩 ≤300KB 存入本机 — 原图=708597B 压缩后≈231573B
+PASS 有照片 PNG 导出成功 — bytes=847868
+PASS 删除照片后 06 隐藏
+PASS 0照片导出期间 06 模块完全隐藏 — {"saw06":false,"toggleRemoved":true}（MutationObserver 实证）
+PASS 0照片 PNG 导出成功 — bytes=675406
+PASS 宝宝默认场景=儿科
+PASS 儿科04含退烧安全锁+疫苗倒计时
+PASS 皮肤科身体图渲染 / 额头区域可选中 / 表现chip泛红可选中
+PASS 奶奶摘要含可定+LDL疗效+头孢过敏 / 默认场景=通用
+PASS 妈妈摘要含优甲乐+磺胺过敏
+PASS HospitalHub 390 无横向溢出 — scrollWidth=390
+PASS 疗效编辑保存后列表可见 / 疗效备注已还原种子值
+PASS consoleErrors === 0 / pageErrors === 0
+M2 probe: ALL PASS
+```
+
+## V4-M3 — 国家医保局「连续用药管理」截图批量导入 + HITL + 批量 CDSS ✅
+
+### 改动
+
+- `api/ai-proxy.ts`：新增 `action: "medicare_history_extract"`（`MEDICARE_SYSTEM_PROMPT` 严格 JSON、temperature 0、max_tokens 4096）。契约 `{ sourceLabel: "国家医保局·连续用药管理", year: string|null, visits: MedicareImportedVisit[], lowConfidenceFields: string[] }`；`parseMedicareJson` 复用 fence 剥离 + `asNullableString/asNullableNumber`，缺失日期/机构/药名自动加入 lowConfidenceFields；未配置 Key 503 / 上游失败 502 均为显式中文错误（沿用既有模式），零 PHI 落盘不变。
+- `src/engine/cdssChecker.ts`：
+  - 过敏别名归一 `ALLERGY_CLASS_ALIASES`（头孢类抗生素/头孢类/头孢菌素→头孢菌素类；青霉素→青霉素类；磺胺类→磺胺类药物），`checkMedicationSafety` 过敏匹配改为归一后比较；**不做青霉素↔头孢交叉映射**（断言 25 仍 PASS）。
+  - 新增 `checkMedicareImport(visits, activeMeds, memberAllergies)`：逐药 vs 既有在服 + 批内前序药做重复成分/DDI/过敏检查，并汇集规则库饮食禁忌（`MedicareDrugCheck[]`，纯确定性）。
+- `src/services/aiClient.ts`：新增 `medicareHistoryExtract(imageBase64)` + `MedicareExtractResult`。
+- `src/pages/CaptureFlow.tsx`：
+  - start 屏新增模式 chip「药盒 / 化验单 / 体检 PDF」|「医保用药截图」，医保模式 helper 文案按 spec 原文；上传入口仅接受 image/*，文案「上传医保「连续用药管理」截图」。
+  - 上传→涂抹脱敏→`medicare_history_extract`→新增 `medicare_hitl` 批量核对屏：来源标签+年份 chip；每条就诊/每种药可勾选、可编辑（日期/机构/科室/就诊类型/药名/规格/数量/单价）、可增删行；每药 toggle「导入为当前在服 | 仅记为历史购药」（默认历史）。
+  - 勾选且「当前在服」的药实时 `checkMedicareImport`：红卡（重复成分/过敏/DDI critical）+ 黄卡（饮食禁忌）先于保存呈现；存在 critical 时保存按钮禁用「已拦截 · 请先咨询医生或药师」。
+  - 一键确认：勾选就诊写 `db.visits`（chiefComplaint=医保购药清单，linkedMedIds 关联），勾选药写 `db.medications`（`sourceType: 'medicare_import'`，isActive=toggle，startDate=就诊日期，course=购药数量）。
+  - API 未配置/失败：显式中文错误 + 「手动快速录入」兜底直达空行 medicare_hitl；start 屏亦有「跳过截图，手动快速录入」。
+- 未动 ShelfHome / HospitalHub / 摘要组件 / 种子数据。
+
+### 验证记录
+
+`npm run build`（`tsc --noEmit && vite build`）退出码 0：
+
+```text
+✓ built in 2.13s
+dist/assets/index-bSSs6jhB.js   1,116.37 kB │ gzip: 327.07 kB
+PWA precache 17 entries (1581.82 KiB)
+```
+
+`node scripts/verify_rules.mjs` 退出码 0：`38/38 PASS`（44 断言按 spec 于 M5 扩展；断言 25 青霉素↔头孢不交叉仍 PASS）。
+
+`node scripts/ui_probe.mjs`：`42/45 PASS`，firstPouchTop=122，consoleErrors=0，pageErrors=0，各屏 0 横向溢出；PNG 长图 716×3820。3 项 FAIL 仍为 V3 旧期望（`cards===4` ×2、设置抽屉旧文案），M5 统一更新。
+
+**M3 专项临时探针**（Edge headless 390×844 + vite preview 4181，mock medicare 响应）23/23 PASS：
+
+```text
+PASS M3 医保用药截图 chip 渲染
+PASS M3 helper 文案渲染
+PASS M3 医保模式仅接受图片 — image/*
+PASS M3 批量 HITL 来源标签+年份
+PASS M3 两条就诊记录渲染
+PASS M3 药名可编辑且已填充
+PASS M3 默认仅记为历史购药
+PASS M3 过敏别名归一拦截（头孢类抗生素→头孢菌素类）
+PASS M3 critical 时批量保存禁用
+PASS M3 饮食禁忌黄卡（饮酒）
+PASS M3 与既有在服重复成分拦截（阿司匹林）
+PASS M3 转历史后警报清除且可保存
+PASS M3 medicare HITL 390 无横向溢出 — {"sw":390,"iw":390}
+PASS M3 落库 3 种药 sourceType=medicare_import — count=3
+PASS M3 历史购药 isActive=false
+PASS M3 落库 2 条就诊记录 — count=2
+PASS M3 就诊记录关联药品 ids
+PASS M3 爸爸络活喜重复成分拦截（氨氯地平）
+PASS M3 API 失败显式中文错误
+PASS M3 手动快速录入兜底进入批量 HITL
+PASS M3 手动兜底 390 无横向溢出 — {"sw":390,"iw":390}
+PASS consoleErrors === 0（探针注入 503 的资源日志为预期，已排除）
+PASS pageErrors === 0
+V4-M3 probe: ALL PASS
+```
+
+## V4-M4 — 4 项 UI 微修复 + 长辈守护/儿童专属封面徽章 ✅
+
+### 改动
+
+- `src/pages/ShelfHome.tsx`：
+  - Fix #1：顶栏书本图标按钮加紧凑文字「查药」（px-2.5 + text-xs，390px 单行不溢出，按钮 65×44）。
+  - 封面徽章（确定性快照驱动）：`PouchSummary` 增 `dietaryCount`（=snapshot.dietaryWarnings.length）；`age >= 60`（奶奶78/爸爸62）显示琥珀色「长辈守护 ⚠️ N项禁忌」（奶奶实测 13 项）；`age < 14`（宝宝）显示「儿童专属」+ 既有 💉 疫苗倒计时 + 新增冷却 pill：加载 `db.feverMedLogs`，`evaluateAntipyreticGuard` 判定布洛芬/对乙酰氨基酚任一 `canTakeNow=false` 时显示「🌡️ 退烧药冷却中」。
+- `src/components/KnowledgeLookupModal.tsx`：Fix #2 抽屉标题去重 📖 →「常用药说明书与医学指南速查」（仅保留 Lucide BookOpen 图标）；Fix #3 医学指南库 tab 家人选择行加 `px-4`。
+- `src/data/demoSeed.ts`（M4 徽章 DoD 所需最小种子修复）：首载时 `enrichV3Data` 因 baby 成员尚未写入而早退，布洛芬 2h 日志（`fml_baby_ibu`）首屏缺失 → 在 `enrichV4Data` 同 id 幂等补种（>4h 自动刷新），保证「退烧药冷却中」徽章首屏可见；与 enrichV3 既有块同 id 不重复。
+- Fix #4（爸爸 2 条近期症状）M1 已交付；PouchDetail 长辈禁忌卡（`data-senior-dietary`）+ 🔊 念给我听慢速 TTS 已在位——本模块仅探针验证，未改码。
+
+### 验证记录
+
+`npm run build`（`tsc --noEmit && vite build`）退出码 0：
+
+```text
+✓ built in 709ms
+dist/assets/index-BQ9dzeWW.js   1,117.70 kB │ gzip: 327.32 kB
+PWA precache 17 entries (1583.22 KiB)
+```
+
+`node scripts/verify_rules.mjs` 退出码 0：`38/38 PASS`。
+
+`node scripts/ui_probe.mjs`：`42/45 PASS`，firstPouchTop=122，consoleErrors=0，pageErrors=0，各屏 0 横向溢出。3 项 FAIL 仍为 V3 旧期望（`cards===4` ×2、设置抽屉旧文案），M5 统一更新。
+
+**M4 专项临时探针**（Edge headless 390×844 + vite preview 4182）19/19 PASS：
+
+```text
+PASS Fix1 顶栏书本图标旁「查药」标签 — {"h":44,"w":65}
+PASS Fix1 顶栏 390 不换行不溢出
+PASS 5 个档案袋渲染
+PASS 奶奶封面 长辈守护 + ⚠️ N项禁忌 — ⚠️ 13项禁忌
+PASS 爸爸封面 长辈守护徽章
+PASS 宝宝封面 儿童专属徽章
+PASS 宝宝封面 💉 疫苗倒计时徽章
+PASS 宝宝封面 🌡️ 退烧药冷却中
+PASS 「我」无长辈/儿童徽章
+PASS 390 无横向溢出 — {"sw":390,"iw":390,"top":122}
+PASS firstPouchTop <= 220 — top=122
+PASS Fix2 标题=常用药说明书与医学指南速查 且无📖
+PASS Fix2 抽屉内无重复📖
+PASS Fix3 指南库家人选择行 px-4 — px-4
+PASS 奶奶详情 长辈禁忌卡置顶可见
+PASS 奶奶详情 🔊 念给我听 TTS 按钮
+PASS Fix4 爸爸症状日记非空（2条种子症状）
+PASS consoleErrors === 0
+PASS pageErrors === 0
+V4-M4 probe: ALL PASS
+```
+
+---
+
+## V4-M5 — 44/44 断言 + UI 探针扩展 + 重部署 ✅
+
+**完成日期**: 2026-12-11
+**状态**: DoD 全部通过（V4 全模块 M1–M5 至此完成）
+
+### 已完成
+
+- `scripts/verify_rules.mjs`：38 → **44 条断言**（新增 39–44，全部确定性引擎计算）：
+  - 39 奶奶 78F 五药（拜阿司匹灵/波立维/可定/二甲双胍缓释片/钙尔奇D）：`collectDietaryWarnings` 含西柚/饮酒禁忌 + `checkActiveMedications` 命中 DDI032 阿司匹林+氯吡格雷双抗出血 warning；
+  - 40 奶奶过敏史「头孢类抗生素」经 `ALLERGY_CLASS_ALIASES` 归一为头孢菌素类 → 世福素（头孢克肟）allergy critical 红卡；
+  - 41 宝宝双退烧药同查：布洛芬 2h 前 `canTakeNow=false`（cooldown）而对乙酰氨基酚 8h 前 `canTakeNow=true`（24h 内 1 次）；
+  - 42 `buildFollowUpSummary` 8 模块确定性聚合：scene=general、主诉自动文案、5 节点时间轴、非稳定趋势入选、2 条治疗记录、5 项复诊诉求、服药率 76%，无照片 `hasPhotos=false`；
+  - 43 `resolveDefaultScene`：6/13 岁 → pediatric，14/78 岁 → general；
+  - 44 `checkMedicareImport` 批量保存前检测：压氏达 × 在用络活喜 → duplicate_ingredient critical（氨氯地平）+ 阿莫仙 × 青霉素类过敏 → allergy critical，且附饮食禁忌。
+- `scripts/ui_probe.mjs`：45 → **58 项断言**。更新 3 处 V3 旧期望（首屏/断网 `cards===5`、设置抽屉文案「恢复默认示例家庭数据」）；新增 13 项 V4 断言：奶奶 78 岁长辈守护徽章+⚠️13项禁忌、宝宝儿童专属+疫苗+退烧冷却徽章、顶栏「查药」标签、查药抽屉无📖、爸爸症状日记非空（种子症状）、医保用药截图模式 chip+仅图片 accept、摘要 01-05/07/08 七模块（0 照片 06 收起）→ 展开照片面板 8 模块齐全、儿科场景（退烧安全锁+疫苗计划+红旗提醒）、皮肤科场景（身体图 6 区域）、切回通用场景；新增截图 12_medicare_mode / 13_summary_pediatric / 14_summary_derm。
+- 本模块未改动 `src/` 业务代码与 `api/`。
+
+### 验证记录
+
+`npm run build`（`tsc --noEmit && vite build`）退出码 0：
+
+```text
+✓ built in 1.93s
+dist/assets/index-BQ9dzeWW.js   1,117.70 kB │ gzip: 327.32 kB
+PWA precache 17 entries (1583.22 KiB)
+```
+
+`node scripts/verify_rules.mjs` 退出码 0：**44/44 PASS**（39–44 全过， stdout 见上一条命令记录）。
+
+`node scripts/ui_probe.mjs` 退出码 0：**58/58 PASS**，firstPouchTop=122，consoleErrors=0，pageErrors=0，390/1280 各屏 0 横向溢出，PNG 导出 716×3820（675,343 bytes），断网刷新 5 袋。截图 15 张存 `artifacts/probe/`。
+
+### 重部署
+
+- TRAE FunctionWeb 站点「家医袋」（37owa3x8i73ezqh4frx）新部署 `dep_6b1b9ee816b7f4638d2cf549` 终态 **succeeded**（24s，progress 100%，站点截图已刷新），线上地址 https://37owa3x8i73ezqh4frx.traesite.cn（所有人可见）。
+- 自包含包：dist 前端 + server.mjs（Node 20 内置模块，0.0.0.0:8000，SPA 回退 + 静态缓存策略）+ tsc 编译版 ai-proxy.js（含 medicare_history_extract / pdf_lab_extract）。
+- 线上验证：`GET /` 200（含 root 挂载点）；`HEAD /assets/index-BQ9dzeWW.js` 200（V4 新 bundle 已生效）；`POST /api/ai-proxy` 无 key → 503 结构化中文错误 `MISSING_API_KEY`（BYOK 兜底文案正确，代理进程存活）。

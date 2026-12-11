@@ -104,7 +104,7 @@ async function assertNoOverflow(page, label) {
 async function waitForShelf(page) {
   await page.waitForSelector('[data-pouch-card]', { timeout: 15000 });
   await page.waitForFunction(
-    () => document.querySelectorAll('[data-pouch-card]').length >= 4,
+    () => document.querySelectorAll('[data-pouch-card]').length >= 5,
     null,
     { timeout: 15000 },
   );
@@ -113,7 +113,7 @@ async function waitForShelf(page) {
 async function gotoHospitalSummary(page) {
   await page.locator('nav[aria-label="主导航"] button').nth(2).click();
   await page
-    .getByText('复诊一页纸', { exact: true })
+    .getByText('复诊病情摘要', { exact: true })
     .first()
     .waitFor({ state: 'visible', timeout: 15000 });
 }
@@ -141,7 +141,7 @@ async function main() {
     await page.goto(`${BASE}/`, { waitUntil: 'domcontentloaded' });
     await waitForShelf(page);
     const cardCount = await page.locator('[data-pouch-card]').count();
-    check('ShelfHome 首屏播种 4 个档案袋', cardCount === 4, `cards=${cardCount}`);
+    check('V4 ShelfHome 首屏播种 5 个档案袋', cardCount === 5, `cards=${cardCount}`);
     const firstTop = await page.locator('[data-pouch-card]').first().evaluate(
       (el) => Math.round(el.getBoundingClientRect().top * 100) / 100,
     );
@@ -159,6 +159,32 @@ async function main() {
       'V3 宝宝袋疫苗倒计时徽章',
       /天后打疫苗|今天打疫苗/.test(shelfText),
     );
+    const grandmaCardText = await page
+      .locator('[data-pouch-card]')
+      .filter({ hasText: '奶奶' })
+      .innerText();
+    check(
+      'V4 奶奶 78 岁袋含长辈守护徽章与禁忌计数',
+      grandmaCardText.includes('78 岁') &&
+        grandmaCardText.includes('长辈守护') &&
+        /⚠️ \d+项禁忌/.test(grandmaCardText),
+      grandmaCardText.replace(/\s+/g, ' ').slice(0, 80),
+    );
+    const babyCardText = await page
+      .locator('[data-pouch-card]')
+      .filter({ hasText: '宝宝' })
+      .innerText();
+    check(
+      'V4 宝宝袋儿童专属 + 疫苗 + 退烧冷却徽章',
+      babyCardText.includes('儿童专属') &&
+        /天后打疫苗|今天打疫苗/.test(babyCardText) &&
+        babyCardText.includes('退烧药冷却中'),
+      babyCardText.replace(/\s+/g, ' ').slice(0, 80),
+    );
+    check(
+      'V4 顶栏查药文字标签可见',
+      await page.getByRole('button', { name: '查药/指南' }).getByText('查药', { exact: true }).isVisible(),
+    );
     await page.screenshot({ path: path.join(ARTIFACTS, '01_shelf_390.png') });
 
     // ---------- 1b. Settings drawer (gear icon) ----------
@@ -170,7 +196,7 @@ async function main() {
       drawerText.includes('加密备份与家人迁移') &&
         drawerText.includes('个人 API Key') &&
         drawerText.includes('数据管理') &&
-        drawerText.includes('恢复默认档案') &&
+        drawerText.includes('恢复默认示例家庭数据') &&
         drawerText.includes('清空全部数据'),
     );
     await page.screenshot({ path: path.join(ARTIFACTS, '08_settings_drawer_390.png') });
@@ -272,7 +298,7 @@ async function main() {
         await context.setOffline(false);
         await offlinePage.close();
       }
-      check('断网刷新仍可从预缓存渲染档案架（附加）', offlineCards === 4, `cards=${offlineCards}`);
+      check('断网刷新仍可从预缓存渲染档案架（附加）', offlineCards === 5, `cards=${offlineCards}`);
     } else {
       check('断网刷新仍可从预缓存渲染档案架（附加）', false, 'SW controller 未就绪');
     }
@@ -298,7 +324,12 @@ async function main() {
     await page.getByRole('button', { name: '看病时间轴', exact: true }).click();
     await page.locator('[data-timeline-switch]').getByRole('button', { name: '症状日记' }).click();
     await page.getByRole('heading', { name: '症状日记' }).waitFor({ state: 'visible' });
-    check('V3 爸爸症状日记 tab 渲染', true);
+    const diaryText = await page.locator('body').innerText();
+    check(
+      'V4 爸爸症状日记非空（含种子近期症状）',
+      diaryText.includes('晨起后颈发紧') || diaryText.includes('泛酸'),
+      diaryText.replace(/\s+/g, ' ').slice(0, 80),
+    );
     await assertNoOverflow(page, 'PouchDetail 症状日记 390');
 
     await page.getByRole('button', { name: '返回档案架' }).first().click();
@@ -323,6 +354,8 @@ async function main() {
     await page.locator('[data-knowledge-open]').click();
     await page.locator('[data-knowledge-modal]').waitFor({ state: 'visible' });
     check('V3 查药/指南抽屉打开', true);
+    const knowledgeText = await page.locator('[data-knowledge-modal]').innerText();
+    check('V4 查药抽屉无重复 📖 emoji', !knowledgeText.includes('📖'));
     await page.locator('[data-drug-search]').fill('压氏达');
     await page.locator('[data-drug-item]').first().click();
     await page.locator('[data-safety-check]').click();
@@ -362,6 +395,17 @@ async function main() {
     );
     await assertNoOverflow(page, 'CaptureFlow 390');
     await page.screenshot({ path: path.join(ARTIFACTS, '03_capture_390.png') });
+
+    // V4: 医保用药截图模式 chip + 切换（仅图片）后切回常规模式
+    const medicareChip = page.getByRole('button', { name: '医保用药截图', exact: true });
+    check('V4 拍照页展示医保用药截图模式 chip', await medicareChip.isVisible());
+    await medicareChip.click();
+    await page.getByText('上传医保「连续用药管理」截图', { exact: true }).waitFor({ state: 'visible' });
+    const medicareAccept = await page.locator('input[type=file]').getAttribute('accept');
+    check('V4 医保模式仅接受图片上传', medicareAccept === 'image/*', String(medicareAccept));
+    await page.screenshot({ path: path.join(ARTIFACTS, '12_medicare_mode_390.png') });
+    await page.getByRole('button', { name: '药盒 / 化验单 / 体检 PDF', exact: true }).click();
+    await page.getByText('拍照 / 上传化验单或体检 PDF', { exact: true }).waitFor({ state: 'visible' });
 
     const cdssStartedAt = Date.now();
     await page.getByRole('button', { name: '跳过拍照，手动录入' }).click();
@@ -409,6 +453,21 @@ async function main() {
       sparklineInfo.circles >= 3 && sparklineInfo.dashed >= 1,
       `circles=${sparklineInfo.circles} dashed=${sparklineInfo.dashed}`,
     );
+
+    // V4: 8 模块摘要（0 照片时 06 收起，展开照片面板后 8 模块齐全）
+    const moduleNos = await page.locator('[data-followup-module]').evaluateAll(
+      (els) => els.map((el) => el.getAttribute('data-followup-module')),
+    );
+    check(
+      'V4 摘要渲染 01-05/07/08 七模块（无照片时 06 收起）',
+      ['01', '02', '03', '04', '05', '07', '08'].every((no) => moduleNos.includes(no)) &&
+        !moduleNos.includes('06'),
+      `modules=${moduleNos.join(',')}`,
+    );
+    await page.locator('[data-photo-toggle]').click();
+    await page.locator('[data-followup-module="06"]').waitFor({ state: 'visible' });
+    const fullModuleCount = await page.locator('[data-followup-module]').count();
+    check('V4 展开照片面板后 8 模块齐全', fullModuleCount === 8, `modules=${fullModuleCount}`);
     await assertNoOverflow(page, 'HospitalHub 390');
     await page.screenshot({ path: path.join(ARTIFACTS, '05_hospital_summary_390.png') });
 
@@ -427,6 +486,30 @@ async function main() {
       '保存高清长图 PNG 下载成功（2x 高清、含完整一页纸）',
       pngBytes > 20000 && pngWidth >= 700 && pngHeight >= 1200,
       `bytes=${pngBytes} size=${pngWidth}x${pngHeight}`,
+    );
+
+    // V4: 三场景切换（通用/慢病 → 儿科 → 皮肤科 → 切回通用）
+    await page.locator('[data-scene-btn="pediatric"]').click();
+    await page.getByText('退烧药安全锁（24h）', { exact: true }).waitFor({ state: 'visible' });
+    const pediatricText = await page.locator('body').innerText();
+    check(
+      'V4 儿科复诊场景：退烧安全锁 + 疫苗计划 + 红旗提醒',
+      (await page.locator('[data-scene-btn="pediatric"]').getAttribute('aria-selected')) === 'true' &&
+        pediatricText.includes('疫苗计划') && pediatricText.includes('红旗提醒'),
+    );
+    await assertNoOverflow(page, 'HospitalHub 儿科 390');
+    await page.screenshot({ path: path.join(ARTIFACTS, '13_summary_pediatric_390.png') });
+    await page.locator('[data-scene-btn="dermatology"]').click();
+    await page.locator('[data-derm-body-map]').waitFor({ state: 'visible' });
+    const dermRegions = await page.locator('[data-derm-region]').count();
+    check('V4 皮肤科复诊场景：身体图区域可选', dermRegions >= 4, `regions=${dermRegions}`);
+    await assertNoOverflow(page, 'HospitalHub 皮肤科 390');
+    await page.screenshot({ path: path.join(ARTIFACTS, '14_summary_derm_390.png') });
+    await page.locator('[data-scene-btn="general"]').click();
+    await page.locator('[data-trend-sparkline]').first().waitFor({ state: 'visible' });
+    check(
+      'V4 切回通用/慢病复诊场景',
+      (await page.locator('[data-scene-btn="general"]').getAttribute('aria-selected')) === 'true',
     );
 
     // ---------- 6. 1280x800 wide-screen engine perspective ----------
@@ -491,7 +574,7 @@ async function main() {
     console.log(`consoleErrors: ${consoleErrors.length}  pageErrors: ${pageErrors.length}`);
     console.log(`precache entries: ${precache.assets}（scripts ${precache.scripts ?? 0}）`);
     console.log(`screenshots: ${ARTIFACTS}`);
-    console.log(`M8 UI probe: ${results.length - failures}/${results.length} PASS`);
+    console.log(`V4-M5 UI probe: ${results.length - failures}/${results.length} PASS`);
 
     await context.close();
   } finally {

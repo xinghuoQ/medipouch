@@ -1,6 +1,6 @@
 /**
- * V3-M6 验收脚本：38 条临床边界断言，直接加载 src/engine/*.ts（Node >= 23.6 原生类型剥离）。
- * 运行：node scripts/verify_rules.mjs   DoD：退出码 0 且打印 38/38 PASS
+ * V4-M5 验收脚本：44 条临床边界断言，直接加载 src/engine/*.ts（Node >= 23.6 原生类型剥离）。
+ * 运行：node scripts/verify_rules.mjs   DoD：退出码 0 且打印 44/44 PASS
  */
 import { registerHooks } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -37,18 +37,18 @@ const { evaluateLabItem, resolveLabRef } = await import(
 const { collectSeries, analyzeTrend } = await import(
   '../src/engine/trendAnalyzer.ts'
 );
-const { checkMedicationSafety, checkActiveMedications, collectDietaryWarnings } = await import(
+const { checkMedicationSafety, checkActiveMedications, collectDietaryWarnings, checkMedicareImport } = await import(
   '../src/engine/cdssChecker.ts'
 );
 const { evaluateAntipyreticGuard } = await import(
   '../src/engine/pediatricGuard.ts'
 );
 const { redactPii } = await import('../src/engine/pdfReportParser.ts');
-const { buildDeterministicSnapshot, computeMedStats } = await import(
+const { buildDeterministicSnapshot, computeMedStats, buildFollowUpSummary, resolveDefaultScene } = await import(
   '../src/engine/snapshotBuilder.ts'
 );
 
-const TOTAL = 38;
+const TOTAL = 44;
 let passed = 0;
 let failed = 0;
 function check(no, name, cond, detail = '') {
@@ -260,6 +260,67 @@ check(38, 'redactPii：18 位身份证 / 11 位手机号 / 姓名：张三 全�
   const r = redactPii('身份证号 110101199003077758 手机 13812345678 姓名：张三');
   return r.includes('[身份证号已脱敏]') && r.includes('[手机号已脱敏]') && r.includes('姓名：[已脱敏]')
     && !r.includes('110101199003077758') && !r.includes('13812345678') && !r.includes('张三');
+})());
+
+// ---------- V4-M5：奶奶五药 / 过敏别名 / 双退烧锁 / 8 模块摘要 / 医保批量 CDSS ----------
+const grandmaMeds = [
+  mkMed({ id: 'med_g_asp', memberId: 'm_grandma', brandName: '拜阿司匹灵', genericName: '阿司匹林肠溶片', activeIngredients: ['阿司匹林'] }),
+  mkMed({ id: 'med_g_clop', memberId: 'm_grandma', brandName: '波立维', genericName: '硫酸氢氯吡格雷片', activeIngredients: ['氯吡格雷'] }),
+  mkMed({ id: 'med_g_rosu', memberId: 'm_grandma', brandName: '可定', genericName: '瑞舒伐他汀钙片', activeIngredients: ['瑞舒伐他汀'] }),
+  mkMed({ id: 'med_g_metf', memberId: 'm_grandma', brandName: '二甲双胍缓释片', genericName: '盐酸二甲双胍缓释片', activeIngredients: ['二甲双胍'] }),
+  mkMed({ id: 'med_g_ca', memberId: 'm_grandma', brandName: '钙尔奇D', genericName: '碳酸钙D3片', activeIngredients: ['碳酸钙'] }),
+];
+check(39, '奶奶 78F 五药：西柚/饮酒饮食禁忌 + 双抗出血 DDI 警告', (() => {
+  const warnings = collectDietaryWarnings(grandmaMeds);
+  const alerts = checkActiveMedications(grandmaMeds, ['头孢类抗生素']);
+  const ddi = alerts.find((a) => a.type === 'ddi' && a.matchedIngredientOrClass === '阿司匹林+氯吡格雷');
+  return warnings.some((w) => w.warning.includes('西柚'))
+    && warnings.some((w) => w.warning.includes('饮酒'))
+    && ddi?.severity === 'warning' && ddi.detail.includes('出血');
+})());
+check(40, '奶奶「头孢类抗生素」过敏经别名归一 → 头孢克肟 allergy critical 红卡', (() => {
+  const alerts = checkMedicationSafety({ brandName: '世福素' }, grandmaMeds, ['头孢类抗生素']);
+  const allergy = alerts.find((a) => a.type === 'allergy');
+  return allergy?.severity === 'critical' && allergy.matchedIngredientOrClass === '头孢菌素类';
+})());
+check(41, '宝宝双退烧药同查：布洛芬 2h 前冷却锁定 / 对乙酰氨基酚 8h 前可服', (() => {
+  const dualLogs = [feverLog('ibuprofen', 2), feverLog('acetaminophen', 8)];
+  const ibu = evaluateAntipyreticGuard(dualLogs, 'ibuprofen', NOW_ISO);
+  const apap = evaluateAntipyreticGuard(dualLogs, 'acetaminophen', NOW_ISO);
+  return ibu.canTakeNow === false && ibu.blockReason === 'cooldown'
+    && apap.canTakeNow === true && apap.dosesLast24h === 1;
+})());
+check(42, 'buildFollowUpSummary 8 模块确定性聚合，无照片 hasPhotos=false', (() => {
+  const s = buildFollowUpSummary(dad, dadLabs, [dadAmlodipine, dadMetformin], [], { now: NOW });
+  return s.scene === 'general'
+    && s.chiefComplaintAuto === '近 7 天无新增症状记录'
+    && s.timeline.length === 5 && s.timeline[4].label === '本次复诊'
+    && s.abnormalLabs.length === 0
+    && s.trendAlerts.some((t) => t.trendAlert === 'rising_toward_limit')
+    && s.treatments.length === 2
+    && s.hasPhotos === false && s.photos.length === 0
+    && s.appealOptions.length === 5
+    && s.adherence7dPercent === 76;
+})());
+check(43, 'resolveDefaultScene：6/13 岁 → pediatric；14/78 岁 → general', (() => {
+  return resolveDefaultScene(6) === 'pediatric' && resolveDefaultScene(13) === 'pediatric'
+    && resolveDefaultScene(14) === 'general' && resolveDefaultScene(78) === 'general';
+})());
+check(44, 'checkMedicareImport 批量：压氏达重复氨氯地平 + 阿莫仙青霉素类过敏（保存前）', (() => {
+  const visits = [{
+    date: '2026-11-20', hospital: '市第一人民医院', department: '心内科', visitType: '门诊',
+    drugs: [
+      { name: '压氏达', spec: '5mg×7片', quantity: '2盒', unitPrice: 12.5 },
+      { name: '阿莫仙', spec: '0.25g×24粒', quantity: '1盒', unitPrice: 9.9 },
+    ],
+  }];
+  const checks = checkMedicareImport(visits, [amlodipine], ['青霉素类']);
+  const dup = checks[0]?.alerts.find((a) => a.type === 'duplicate_ingredient');
+  const allergy = checks[1]?.alerts.find((a) => a.type === 'allergy');
+  return checks.length === 2
+    && dup?.severity === 'critical' && dup.matchedIngredientOrClass === '氨氯地平'
+    && allergy?.severity === 'critical' && allergy.matchedIngredientOrClass === '青霉素类'
+    && checks[0].dietaryWarnings.length > 0;
 })());
 
 console.log('----------------------------------------');

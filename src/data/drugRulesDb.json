@@ -1,5 +1,5 @@
 {
-  "version": "3.0",
+  "version": "4.0",
   "drugs": [
     {
       "id": "amlodipine",
@@ -764,7 +764,7 @@
     {
       "id": "vitamin_d",
       "genericName": "维生素D滴剂",
-      "brandNames": ["维生素D滴剂"],
+      "brandNames": ["维生素D滴剂", "维生素D3软胶囊"],
       "activeIngredients": ["维生素D"],
       "allergyClass": null,
       "category": "维生素",
@@ -1096,6 +1096,42 @@
       "defaultFrequency": "每日2次",
       "usageSummary": "贝特类调脂药，餐前半小时服用。",
       "dietaryWarnings": ["避免饮酒，加重肝脏负担", "与他汀类联用须遵医嘱，肌病风险升高"]
+    },
+    {
+      "id": "rosuvastatin",
+      "genericName": "瑞舒伐他汀钙片",
+      "brandNames": ["可定", "瑞旨"],
+      "activeIngredients": ["瑞舒伐他汀"],
+      "allergyClass": null,
+      "category": "调脂药",
+      "defaultDosage": "10mg 每次1片",
+      "defaultFrequency": "每日1次 晚间",
+      "usageSummary": "他汀类调脂药，晚间服用，需长期坚持，定期复查血脂与肝功能。",
+      "dietaryWarnings": ["服药期间忌食西柚及西柚汁，增加肌肉损伤风险", "限制饮酒，加重肝脏负担", "出现不明原因肌肉酸痛无力应及时就医"]
+    },
+    {
+      "id": "tacrolimus_ointment",
+      "genericName": "他克莫司软膏",
+      "brandNames": ["普特彼", "他克莫司软膏"],
+      "activeIngredients": ["他克莫司"],
+      "allergyClass": null,
+      "category": "皮肤用药",
+      "defaultDosage": "适量薄涂患处",
+      "defaultFrequency": "每日2次",
+      "usageSummary": "非激素类外用免疫调节剂，薄涂患处，用药期间注意防晒。",
+      "dietaryWarnings": []
+    },
+    {
+      "id": "saline_nasal_spray",
+      "genericName": "生理性海盐水鼻喷雾剂",
+      "brandNames": ["诺斯清", "生理性海盐水鼻喷雾剂"],
+      "activeIngredients": ["生理性海盐水"],
+      "allergyClass": null,
+      "category": "鼻腔护理",
+      "defaultDosage": "每侧鼻孔1-2喷",
+      "defaultFrequency": "每日2-3次",
+      "usageSummary": "清洁湿润鼻腔，缓解鼻塞流涕，儿童可用，无药物成分。",
+      "dietaryWarnings": []
     }
   ],
   "ddiPairs": [
@@ -1315,6 +1351,13 @@
       "ingredientB": "华法林",
       "severity": "critical",
       "riskText": "氟康唑抑制华法林代谢，可显著升高INR并增加出血风险。"
+    },
+    {
+      "id": "DDI032",
+      "ingredientA": "阿司匹林",
+      "ingredientB": "氯吡格雷",
+      "severity": "warning",
+      "riskText": "双联抗血小板（阿司匹林+氯吡格雷）为支架术后常用方案，但出血风险升高：注意牙龈出血、皮下瘀斑与黑便，勿自行停药或叠加其他活血药物。"
     }
   ]
 }

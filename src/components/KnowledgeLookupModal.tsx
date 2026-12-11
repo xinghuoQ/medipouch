@@ -377,7 +377,7 @@ export default function KnowledgeLookupModal({
               <BookOpen size={16} />
             </span>
             <h2 className="min-w-0 flex-1 truncate text-base font-bold text-slate-900">
-              📖 查药 / 医学指南
+              常用药说明书与医学指南速查
             </h2>
             <button
               type="button"
@@ -517,7 +517,7 @@ export default function KnowledgeLookupModal({
                   </button>
                 ))}
               </div>
-              <div>{memberSelector}</div>
+              <div className="px-4">{memberSelector}</div>
               {checkError && (
                 <p role="alert" className="text-xs text-red-600">
                   {checkError}

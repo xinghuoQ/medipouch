@@ -3,6 +3,7 @@ import type {
   AlertSeverity,
   DietaryWarningItem,
   FeverMedClass,
+  MedicareImportedVisit,
   MedicationRecord,
   SafetyAlert,
 } from '../types';
@@ -48,6 +49,21 @@ export function resolveDrugEntry(name: string): DrugEntry | undefined {
   );
 }
 
+/** 过敏类别口语别名 → 规则库标准类别（仅同类归一，不做青霉素↔头孢交叉映射）。 */
+const ALLERGY_CLASS_ALIASES: Record<string, string> = {
+  头孢类抗生素: '头孢菌素类',
+  头孢类: '头孢菌素类',
+  头孢菌素: '头孢菌素类',
+  青霉素: '青霉素类',
+  青霉素类抗生素: '青霉素类',
+  磺胺类: '磺胺类药物',
+};
+
+function normalizeAllergyClass(value: string): string {
+  const key = value.trim();
+  return ALLERGY_CLASS_ALIASES[key] ?? key;
+}
+
 function findDdi(a: string, b: string): DdiPair | undefined {
   return ddiPairs.find(
     (pair) =>
@@ -79,7 +95,13 @@ export function checkMedicationSafety(
 
   const alerts: SafetyAlert[] = [];
 
-  if (allergyClass && memberAllergies.includes(allergyClass)) {
+  if (
+    allergyClass &&
+    memberAllergies.some(
+      (allergy) =>
+        normalizeAllergyClass(allergy) === normalizeAllergyClass(allergyClass),
+    )
+  ) {
     alerts.push({
       type: 'allergy',
       severity: 'critical',
@@ -176,4 +198,62 @@ export function checkActiveMedications(
     }
   }
   return alerts;
+}
+
+export interface MedicareDrugCheck {
+  visitIndex: number;
+  drugIndex: number;
+  drugName: string;
+  alerts: SafetyAlert[];
+  dietaryWarnings: string[];
+}
+
+/**
+ * 医保批量导入 CDSS：对传入 visits 中的每种药，检查与既有在服药及批内前序药物的
+ * 重复成分 / DDI / 过敏冲突，并汇集饮食禁忌（确定性计算，先于保存呈现）。
+ */
+export function checkMedicareImport(
+  visits: MedicareImportedVisit[],
+  activeMeds: MedicationRecord[],
+  memberAllergies: string[],
+): MedicareDrugCheck[] {
+  const results: MedicareDrugCheck[] = [];
+  const batchActive: MedicationRecord[] = [];
+  visits.forEach((visit, visitIndex) => {
+    visit.drugs.forEach((drug, drugIndex) => {
+      const entry = resolveDrugEntry(drug.name);
+      const alerts = checkMedicationSafety(
+        {
+          brandName: drug.name,
+          genericName: entry?.genericName,
+          activeIngredients: entry?.activeIngredients,
+        },
+        [...activeMeds, ...batchActive],
+        memberAllergies,
+      );
+      results.push({
+        visitIndex,
+        drugIndex,
+        drugName: drug.name,
+        alerts,
+        dietaryWarnings: entry?.dietaryWarnings ?? [],
+      });
+      batchActive.push({
+        id: `__medicare_${visitIndex}_${drugIndex}`,
+        memberId: '',
+        brandName: drug.name,
+        genericName: entry?.genericName ?? drug.name,
+        activeIngredients: entry?.activeIngredients ?? [],
+        allergyClass: entry?.allergyClass ?? undefined,
+        dosage: drug.spec,
+        frequency: '',
+        scheduleType: 'regular',
+        timeSlots: [],
+        startDate: visit.date,
+        isActive: true,
+        checkInLogs: [],
+      });
+    });
+  });
+  return results;
 }

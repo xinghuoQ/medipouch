@@ -20,7 +20,12 @@ import PiiRedactCanvas, {
   type PiiRedactCanvasHandle,
 } from '../components/PiiRedactCanvas';
 import { db } from '../db/dexieDb';
-import { checkMedicationSafety, resolveDrugEntry } from '../engine/cdssChecker';
+import {
+  checkMedicareImport,
+  checkMedicationSafety,
+  resolveDrugEntry,
+  type MedicareDrugCheck,
+} from '../engine/cdssChecker';
 import { resolveLabRef } from '../engine/labEvaluator';
 import {
   parsePdfReport,
@@ -29,6 +34,7 @@ import {
 import { buildTrendAlerts } from '../engine/trendAnalyzer';
 import {
   AiError,
+  medicareHistoryExtract,
   pdfLabExtract,
   visionExtract,
   type CaptureDocType,
@@ -37,13 +43,14 @@ import {
 import type {
   LabItemInput,
   LabRecord,
+  MedicareImportedVisit,
   MedicationRecord,
   MemberPouch,
   SafetyAlert,
   VisitRecord,
 } from '../types';
 
-type Step = 'start' | 'redact' | 'pdf_preview' | 'extracting' | 'hitl';
+type Step = 'start' | 'redact' | 'pdf_preview' | 'extracting' | 'hitl' | 'medicare_hitl';
 type Slot = 'morning' | 'noon' | 'evening' | 'bedtime';
 
 interface DrugForm {
@@ -80,6 +87,48 @@ interface VisitForm {
   presentIllness: string;
   diagnosis: string;
   doctorAdvice: string;
+}
+
+interface MedicareDrugRow {
+  name: string;
+  spec: string;
+  quantity: string;
+  insuranceClass: string;
+  unitPrice: string;
+  checked: boolean;
+  importActive: boolean;
+}
+
+interface MedicareVisitRow {
+  date: string;
+  hospital: string;
+  department: string;
+  visitType: string;
+  checked: boolean;
+  drugs: MedicareDrugRow[];
+}
+
+function emptyMedicareDrugRow(): MedicareDrugRow {
+  return {
+    name: '',
+    spec: '',
+    quantity: '',
+    insuranceClass: '',
+    unitPrice: '',
+    checked: true,
+    importActive: false,
+  };
+}
+
+function emptyMedicareVisitRow(): MedicareVisitRow {
+  return {
+    date: '',
+    hospital: '',
+    department: '',
+    visitType: '',
+    checked: true,
+    drugs: [emptyMedicareDrugRow()],
+  };
 }
 
 const DOC_TYPE_LABEL: Record<CaptureDocType, string> = {
@@ -248,6 +297,9 @@ export default function CaptureFlow({
   const [activeMeds, setActiveMeds] = useState<MedicationRecord[]>([]);
   const [memberLabs, setMemberLabs] = useState<LabRecord[]>([]);
   const [pdfResult, setPdfResult] = useState<PdfParseResult | null>(null);
+  const [medicareMode, setMedicareMode] = useState(false);
+  const [medicareVisits, setMedicareVisits] = useState<MedicareVisitRow[]>([]);
+  const [medicareYear, setMedicareYear] = useState<string | null>(null);
   const [extractingLabel, setExtractingLabel] = useState('正在识别单据…');
   const redactRef = useRef<PiiRedactCanvasHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -371,8 +423,54 @@ export default function CaptureFlow({
     }
     setMaskedImage(masked);
     setError(null);
-    setExtractingLabel('正在识别单据…');
     setStep('extracting');
+    if (medicareMode) {
+      setExtractingLabel('正在批量提取医保购药记录…');
+      try {
+        const result = await medicareHistoryExtract(masked);
+        const low = new Set(result.lowConfidenceFields);
+        const rows: MedicareVisitRow[] = result.visits.map((visit, vi) => {
+          if (!visit.date) low.add(`visits[${vi}].date`);
+          if (!visit.hospital) low.add(`visits[${vi}].hospital`);
+          return {
+            date: visit.date,
+            hospital: visit.hospital,
+            department: visit.department,
+            visitType: visit.visitType,
+            checked: true,
+            drugs: visit.drugs.length
+              ? visit.drugs.map((drug, di) => {
+                  if (!drug.name) low.add(`visits[${vi}].drugs[${di}].name`);
+                  return {
+                    name: drug.name,
+                    spec: drug.spec,
+                    quantity: drug.quantity,
+                    insuranceClass: drug.insuranceClass ?? '',
+                    unitPrice: drug.unitPrice != null ? String(drug.unitPrice) : '',
+                    checked: true,
+                    importActive: false,
+                  };
+                })
+              : [emptyMedicareDrugRow()],
+          };
+        });
+        setMedicareVisits(rows.length ? rows : [emptyMedicareVisitRow()]);
+        setMedicareYear(result.year);
+        setLowConf([...low]);
+        setManual(false);
+        setFormError(null);
+        setStep('medicare_hitl');
+      } catch (err) {
+        setError(
+          err instanceof AiError
+            ? err.message
+            : '医保记录提取失败，请重试，或转为手动快速录入',
+        );
+        setStep('redact');
+      }
+      return;
+    }
+    setExtractingLabel('正在识别单据…');
     try {
       const result = await visionExtract(masked, 'auto');
       applyExtracted(result);
@@ -384,7 +482,7 @@ export default function CaptureFlow({
       );
       setStep('redact');
     }
-  }, [applyExtracted]);
+  }, [applyExtracted, medicareMode]);
 
   const enterManual = useCallback((type?: CaptureDocType) => {
     setManual(true);
@@ -401,9 +499,27 @@ export default function CaptureFlow({
     setStep('hitl');
   }, []);
 
+  /** 医保模式手动快速录入兜底：API 未配置 / 失败时仍可人工建时间轴。 */
+  const enterMedicareManual = useCallback(() => {
+    setMedicareMode(true);
+    setMedicareVisits([emptyMedicareVisitRow()]);
+    setMedicareYear(null);
+    setLowConf([]);
+    setConfidence(null);
+    setError(null);
+    setFormError(null);
+    setMaskedImage(null);
+    setManual(true);
+    setStep('medicare_hitl');
+  }, []);
+
   const handleFile = useCallback(async (file: File) => {
     const isPdf =
       file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+    if (isPdf && medicareMode) {
+      setError('医保用药导入仅支持页面截图，请上传图片文件');
+      return;
+    }
     if (isPdf) {
       setError(null);
       setManual(false);
@@ -437,7 +553,7 @@ export default function CaptureFlow({
     } catch {
       setError('图片读取失败，请重新选择');
     }
-  }, []);
+  }, [medicareMode]);
 
   /** PDF 批量提取：仅发送已脱敏文本 / 渲染页图，进入多行 HITL 核对。 */
   const runPdfExtract = useCallback(async () => {
@@ -514,6 +630,67 @@ export default function CaptureFlow({
   }, [step, docType, drugForm, activeMeds, member]);
 
   const hasCritical = drugAlerts.some((alert) => alert.severity === 'critical');
+
+  /** 医保批量 HITL：仅对勾选且「导入为当前在服」的药实时批量 CDSS（含批内互相冲突）。 */
+  const medicareChecks = useMemo(() => {
+    if (step !== 'medicare_hitl' || !member) return new Map<string, MedicareDrugCheck>();
+    const filtered: MedicareImportedVisit[] = [];
+    const keys: string[] = [];
+    medicareVisits.forEach((visit, vi) => {
+      if (!visit.checked) return;
+      const included = visit.drugs
+        .map((drug, di) => ({ drug, di }))
+        .filter(({ drug }) => drug.checked && drug.importActive && drug.name.trim());
+      if (included.length === 0) return;
+      filtered.push({
+        date: visit.date,
+        hospital: visit.hospital,
+        department: visit.department,
+        visitType: visit.visitType,
+        drugs: included.map(({ drug }) => {
+          const price = Number(drug.unitPrice);
+          return {
+            name: drug.name.trim(),
+            spec: drug.spec.trim(),
+            quantity: drug.quantity.trim(),
+            insuranceClass: drug.insuranceClass.trim() || undefined,
+            unitPrice:
+              drug.unitPrice.trim() !== '' && Number.isFinite(price) ? price : null,
+          };
+        }),
+      });
+      included.forEach(({ di }) => keys.push(`${vi}-${di}`));
+    });
+    const results = checkMedicareImport(filtered, activeMeds, member.allergies);
+    return new Map(results.map((check, index) => [keys[index], check]));
+  }, [step, medicareVisits, activeMeds, member]);
+
+  const medicareHasCritical = [...medicareChecks.values()].some((check) =>
+    check.alerts.some((alert) => alert.severity === 'critical'),
+  );
+
+  const patchMedicareVisit = (vi: number, patch: Partial<MedicareVisitRow>) =>
+    setMedicareVisits((prev) =>
+      prev.map((visit, i) => (i === vi ? { ...visit, ...patch } : visit)),
+    );
+
+  const patchMedicareDrug = (
+    vi: number,
+    di: number,
+    patch: Partial<MedicareDrugRow>,
+  ) =>
+    setMedicareVisits((prev) =>
+      prev.map((visit, i) =>
+        i === vi
+          ? {
+              ...visit,
+              drugs: visit.drugs.map((drug, j) =>
+                j === di ? { ...drug, ...patch } : drug,
+              ),
+            }
+          : visit,
+      ),
+    );
 
   /** 化验 HITL：把候选单据并入既有记录做确定性趋势预览。 */
   const labTrendAlerts = useMemo(() => {
@@ -633,11 +810,80 @@ export default function CaptureFlow({
     onSaved(memberId);
   };
 
+  /** 一键确认：勾选的就诊写入 visits，勾选的药写入 medications（sourceType: medicare_import）。 */
+  const saveMedicare = async () => {
+    if (!member) return;
+    const checkedVisits = medicareVisits.filter((visit) => visit.checked);
+    if (checkedVisits.length === 0) {
+      setFormError('请至少勾选一条就诊 / 购药记录');
+      return;
+    }
+    for (const visit of checkedVisits) {
+      if (!visit.date || !visit.hospital.trim()) {
+        setFormError('请为勾选的记录补全就诊日期与机构名');
+        return;
+      }
+      if (!visit.drugs.some((drug) => drug.checked && drug.name.trim())) {
+        setFormError('请为勾选的记录至少保留一个药品名');
+        return;
+      }
+    }
+    if (medicareHasCritical) return;
+    let first = true;
+    for (const visit of checkedVisits) {
+      const drugs = visit.drugs.filter((drug) => drug.checked && drug.name.trim());
+      const linkedMedIds: string[] = [];
+      for (const drug of drugs) {
+        const name = drug.name.trim();
+        const entry = resolveDrugEntry(name);
+        const medId = crypto.randomUUID();
+        const record: MedicationRecord = {
+          id: medId,
+          memberId,
+          brandName: name,
+          genericName: entry?.genericName ?? name,
+          activeIngredients: entry?.activeIngredients ?? [],
+          allergyClass: entry?.allergyClass ?? undefined,
+          dosage: drug.spec.trim(),
+          frequency: '',
+          scheduleType: 'regular',
+          timeSlots: drug.importActive ? ['morning'] : [],
+          startDate: visit.date,
+          course: drug.quantity.trim() ? `购药数量 ${drug.quantity.trim()}` : undefined,
+          sourceType: 'medicare_import',
+          isActive: drug.importActive,
+          checkInLogs: [],
+        };
+        await db.medications.put(record);
+        linkedMedIds.push(medId);
+      }
+      const visitRecord: VisitRecord = {
+        id: crypto.randomUUID(),
+        memberId,
+        visitDate: visit.date,
+        hospital: visit.hospital.trim(),
+        department: visit.department.trim(),
+        chiefComplaint: `医保购药：${drugs.map((drug) => drug.name.trim()).join('、')}`,
+        diagnosis: '',
+        doctorAdvice: visit.visitType.trim()
+          ? `就诊类型：${visit.visitType.trim()}`
+          : undefined,
+        attachments: first && maskedImage ? [maskedImage] : [],
+        linkedLabIds: [],
+        linkedMedIds,
+      };
+      await db.visits.put(visitRecord);
+      first = false;
+    }
+    onSaved(memberId);
+  };
+
   const handleSave = async () => {
     setSaving(true);
     setFormError(null);
     try {
-      if (docType === 'drug_box') await saveDrug();
+      if (step === 'medicare_hitl') await saveMedicare();
+      else if (docType === 'drug_box') await saveDrug();
       else if (docType === 'lab_report') await saveLab();
       else await saveVisit();
     } catch {
@@ -688,10 +934,48 @@ export default function CaptureFlow({
               ))}
             </div>
 
+            <div className="mt-3 flex gap-1 rounded-xl bg-slate-100 p-1">
+              <button
+                type="button"
+                aria-pressed={!medicareMode}
+                onClick={() => {
+                  setMedicareMode(false);
+                  setError(null);
+                }}
+                className={`flex h-10 flex-1 items-center justify-center rounded-lg text-xs font-medium ${
+                  !medicareMode
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-500'
+                }`}
+              >
+                药盒 / 化验单 / 体检 PDF
+              </button>
+              <button
+                type="button"
+                aria-pressed={medicareMode}
+                onClick={() => {
+                  setMedicareMode(true);
+                  setError(null);
+                }}
+                className={`flex h-10 flex-1 items-center justify-center rounded-lg text-xs font-medium ${
+                  medicareMode
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-500'
+                }`}
+              >
+                医保用药截图
+              </button>
+            </div>
+            {medicareMode && (
+              <p className="mt-2 text-xs leading-5 text-teal-700">
+                上传国家医保局「连续用药管理」页面截图，自动批量提取购药时间轴并核对用药安全
+              </p>
+            )}
+
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*,application/pdf"
+              accept={medicareMode ? 'image/*' : 'image/*,application/pdf'}
               className="hidden"
               onChange={(event) => {
                 const file = event.target.files?.[0];
@@ -705,18 +989,24 @@ export default function CaptureFlow({
               className="mt-3 flex min-h-[88px] w-full flex-col items-center justify-center gap-1 rounded-2xl border-2 border-dashed border-teal-300 bg-teal-50/60 text-teal-700 active:bg-teal-100"
             >
               <Camera size={26} />
-              <span className="text-sm font-bold">拍照 / 上传化验单或体检 PDF</span>
+              <span className="text-sm font-bold">
+                {medicareMode
+                  ? '上传医保「连续用药管理」截图'
+                  : '拍照 / 上传化验单或体检 PDF'}
+              </span>
               <span className="text-xs text-teal-600/80">
-                药盒 · 化验单 · 病历 · 体检 PDF，自动识别
+                {medicareMode
+                  ? '批量提取购药时间轴 · 人工核对后存入'
+                  : '药盒 · 化验单 · 病历 · 体检 PDF，自动识别'}
               </span>
             </button>
             <button
               type="button"
-              onClick={() => enterManual()}
+              onClick={() => (medicareMode ? enterMedicareManual() : enterManual())}
               className="mt-2 flex min-h-11 w-full items-center justify-center gap-1.5 rounded-xl text-sm text-slate-600 active:bg-slate-100"
             >
               <PenLine size={16} />
-              跳过拍照，手动录入
+              {medicareMode ? '跳过截图，手动快速录入' : '跳过拍照，手动录入'}
             </button>
           </section>
 
@@ -752,10 +1042,12 @@ export default function CaptureFlow({
                 </button>
                 <button
                   type="button"
-                  onClick={() => enterManual()}
+                  onClick={() =>
+                    medicareMode ? enterMedicareManual() : enterManual()
+                  }
                   className="flex h-11 flex-1 items-center justify-center rounded-xl bg-white text-sm font-semibold text-slate-700 ring-1 ring-slate-200 active:bg-slate-50"
                 >
-                  转为手动录入
+                  {medicareMode ? '手动快速录入' : '转为手动录入'}
                 </button>
               </div>
             </div>
@@ -766,7 +1058,7 @@ export default function CaptureFlow({
             onClick={() => void runExtract()}
             className="flex h-12 w-full items-center justify-center rounded-2xl bg-teal-600 text-[15px] font-bold text-white shadow-sm active:bg-teal-700"
           >
-            开始识别（已遮罩隐私）
+            {medicareMode ? '开始批量提取（已遮罩隐私）' : '开始识别（已遮罩隐私）'}
           </button>
           <button
             type="button"
@@ -1331,6 +1623,282 @@ export default function CaptureFlow({
             ) : docType === 'drug_box' && hasCritical
               ? '已拦截 · 请先咨询医生或药师'
               : '核对无误，存入档案袋'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setStep('start');
+              setError(null);
+              setFormError(null);
+            }}
+            className="flex h-11 w-full items-center justify-center rounded-xl text-sm text-slate-600 active:bg-slate-100"
+          >
+            返回重拍
+          </button>
+          <p className="px-1 text-center text-[11px] text-slate-400">
+            仅作健康信息整理与科普，不构成临床诊断或处方建议。
+          </p>
+        </div>
+      )}
+
+      {step === 'medicare_hitl' && member && (
+        <div className="mt-2 space-y-3">
+          <section className="rounded-2xl bg-white p-3 shadow-sm ring-1 ring-slate-200/70">
+            <p className="text-sm font-bold text-slate-800">
+              人工核对 · 医保购药批量导入
+            </p>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[11px] text-teal-700 ring-1 ring-teal-200">
+                国家医保局·连续用药管理
+              </span>
+              {medicareYear && (
+                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-500">
+                  {medicareYear} 年
+                </span>
+              )}
+            </div>
+            <p className="mt-1 text-xs leading-5 text-slate-500">
+              存入：{member.name}（{member.relation}）·
+              勾选并核对每条记录；「导入为当前在服」的药会实时进行用药安全检查
+              {lowConf.length > 0 && (
+                <span className="ml-1 text-amber-600">
+                  · 黄色字段置信度低或为空，请人工核对补全
+                </span>
+              )}
+            </p>
+          </section>
+
+          {medicareVisits.map((visit, vi) => (
+            <section
+              key={vi}
+              className={`rounded-2xl bg-white p-3 shadow-sm ring-1 ${
+                visit.checked ? 'ring-slate-200/70' : 'opacity-60 ring-slate-200/40'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  aria-label={`勾选第 ${vi + 1} 条就诊记录`}
+                  checked={visit.checked}
+                  onChange={(e) =>
+                    patchMedicareVisit(vi, { checked: e.target.checked })
+                  }
+                  className="h-5 w-5 shrink-0 accent-teal-600"
+                />
+                <p className="text-sm font-bold text-slate-800">
+                  第 {vi + 1} 次就诊 / 购药
+                </p>
+              </div>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                <Field label="日期" low={isLow(`visits[${vi}].date`)}>
+                  <input
+                    type="date"
+                    className={inputCls(isLow(`visits[${vi}].date`))}
+                    value={visit.date}
+                    onChange={(e) =>
+                      patchMedicareVisit(vi, { date: e.target.value })
+                    }
+                  />
+                </Field>
+                <Field label="机构" low={isLow(`visits[${vi}].hospital`)}>
+                  <input
+                    className={inputCls(isLow(`visits[${vi}].hospital`))}
+                    value={visit.hospital}
+                    onChange={(e) =>
+                      patchMedicareVisit(vi, { hospital: e.target.value })
+                    }
+                    placeholder="医院 / 定点药店"
+                  />
+                </Field>
+              </div>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                <Field label="科室">
+                  <input
+                    className={inputCls(false)}
+                    value={visit.department}
+                    onChange={(e) =>
+                      patchMedicareVisit(vi, { department: e.target.value })
+                    }
+                  />
+                </Field>
+                <Field label="就诊类型">
+                  <input
+                    className={inputCls(false)}
+                    value={visit.visitType}
+                    onChange={(e) =>
+                      patchMedicareVisit(vi, { visitType: e.target.value })
+                    }
+                    placeholder="门诊慢特病 / 定点药店"
+                  />
+                </Field>
+              </div>
+              <div className="mt-2 space-y-2">
+                {visit.drugs.map((drug, di) => {
+                  const check = medicareChecks.get(`${vi}-${di}`);
+                  return (
+                    <div
+                      key={di}
+                      className="rounded-xl bg-slate-50 p-2 ring-1 ring-slate-200/60"
+                    >
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          aria-label={`勾选药品 ${drug.name || di + 1}`}
+                          checked={drug.checked}
+                          onChange={(e) =>
+                            patchMedicareDrug(vi, di, { checked: e.target.checked })
+                          }
+                          className="h-5 w-5 shrink-0 accent-teal-600"
+                        />
+                        <input
+                          aria-label={`药品 ${di + 1} 名称`}
+                          className={inputCls(
+                            isLow(`visits[${vi}].drugs[${di}].name`),
+                          )}
+                          value={drug.name}
+                          onChange={(e) =>
+                            patchMedicareDrug(vi, di, { name: e.target.value })
+                          }
+                          placeholder="药品名（如 络活喜）"
+                        />
+                        <button
+                          type="button"
+                          aria-label={`删除药品 ${drug.name || di + 1}`}
+                          onClick={() =>
+                            patchMedicareVisit(vi, {
+                              drugs: visit.drugs.filter((_, j) => j !== di),
+                            })
+                          }
+                          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-400 active:bg-slate-200"
+                        >
+                          <Trash2 size={17} />
+                        </button>
+                      </div>
+                      <div className="mt-1 grid grid-cols-3 gap-1.5">
+                        <input
+                          aria-label={`药品 ${di + 1} 规格`}
+                          className={inputCls(false)}
+                          value={drug.spec}
+                          onChange={(e) =>
+                            patchMedicareDrug(vi, di, { spec: e.target.value })
+                          }
+                          placeholder="规格 5mg*7片"
+                        />
+                        <input
+                          aria-label={`药品 ${di + 1} 数量`}
+                          className={inputCls(false)}
+                          value={drug.quantity}
+                          onChange={(e) =>
+                            patchMedicareDrug(vi, di, { quantity: e.target.value })
+                          }
+                          placeholder="数量 2盒"
+                        />
+                        <input
+                          aria-label={`药品 ${di + 1} 单价`}
+                          inputMode="decimal"
+                          className={inputCls(false)}
+                          value={drug.unitPrice}
+                          onChange={(e) =>
+                            patchMedicareDrug(vi, di, { unitPrice: e.target.value })
+                          }
+                          placeholder="单价（元）"
+                        />
+                      </div>
+                      <div className="mt-1.5 flex gap-1 rounded-xl bg-slate-100 p-1">
+                        <button
+                          type="button"
+                          aria-pressed={drug.importActive}
+                          onClick={() =>
+                            patchMedicareDrug(vi, di, { importActive: true })
+                          }
+                          className={`flex h-10 flex-1 items-center justify-center rounded-lg text-xs font-medium ${
+                            drug.importActive
+                              ? 'bg-teal-600 text-white shadow-sm'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          导入为当前在服
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={!drug.importActive}
+                          onClick={() =>
+                            patchMedicareDrug(vi, di, { importActive: false })
+                          }
+                          className={`flex h-10 flex-1 items-center justify-center rounded-lg text-xs font-medium ${
+                            !drug.importActive
+                              ? 'bg-white text-slate-900 shadow-sm'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          仅记为历史购药
+                        </button>
+                      </div>
+                      {check?.alerts.map((alert, ai) => (
+                        <div key={`${alert.type}-${ai}`} className="mt-1.5">
+                          <SafetyBanner alert={alert} />
+                        </div>
+                      ))}
+                      {check && check.dietaryWarnings.length > 0 && (
+                        <div className="mt-1.5 rounded-xl border border-amber-200 bg-amber-50 p-2 text-[12px] leading-5 text-amber-800">
+                          <p className="font-bold">饮食与行为禁忌</p>
+                          <ul className="mt-0.5 list-disc pl-4">
+                            {check.dietaryWarnings.map((warning) => (
+                              <li key={warning}>{warning}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() =>
+                    patchMedicareVisit(vi, {
+                      drugs: [...visit.drugs, emptyMedicareDrugRow()],
+                    })
+                  }
+                  className="flex h-11 w-full items-center justify-center gap-1 rounded-xl border border-dashed border-teal-300 text-sm font-medium text-teal-600 active:bg-teal-50"
+                >
+                  <Plus size={16} />
+                  添加药品
+                </button>
+              </div>
+            </section>
+          ))}
+          <button
+            type="button"
+            onClick={() =>
+              setMedicareVisits((prev) => [...prev, emptyMedicareVisitRow()])
+            }
+            className="flex h-11 w-full items-center justify-center gap-1 rounded-xl border border-dashed border-teal-300 text-sm font-medium text-teal-600 active:bg-teal-50"
+          >
+            <Plus size={16} />
+            添加就诊记录
+          </button>
+
+          {formError && (
+            <div role="alert" className="rounded-2xl bg-red-50 p-3 text-sm text-red-700 ring-1 ring-red-100">
+              {formError}
+            </div>
+          )}
+
+          <button
+            type="button"
+            disabled={saving || medicareHasCritical}
+            onClick={() => void handleSave()}
+            className={`flex h-12 w-full items-center justify-center rounded-2xl text-[15px] font-bold text-white shadow-sm ${
+              medicareHasCritical
+                ? 'cursor-not-allowed bg-slate-300'
+                : 'bg-teal-600 active:bg-teal-700'
+            }`}
+          >
+            {saving ? (
+              <Loader2 size={18} className="animate-spin" />
+            ) : medicareHasCritical
+              ? '已拦截 · 请先咨询医生或药师'
+              : '核对无误，批量存入档案袋'}
           </button>
           <button
             type="button"

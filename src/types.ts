@@ -66,6 +66,12 @@ export interface MedicationRecord {
   scheduleType: 'regular' | 'prn';
   timeSlots: ('morning' | 'noon' | 'evening' | 'bedtime')[];
   startDate: string;
+  /** V4：疗程描述，如「长期维持」「14天疗程」「按需退热」 */
+  course?: string;
+  /** V4：疗效及停药/不良反应反馈（患者自述） */
+  efficacyNote?: string;
+  /** V4：记录来源 */
+  sourceType?: 'manual' | 'ocr_box' | 'medicare_import';
   isActive: boolean;
   checkInLogs: { date: string; slot: string; takenAt: string }[];
 }
@@ -121,6 +127,47 @@ export interface AntipyreticGuardStatus {
   remainingCooldownMinutes: number;
   canTakeNow: boolean;
   blockReason: 'cooldown' | 'max_24h_reached' | null;
+}
+
+/** V4：三阶段复诊照片对比（本地 IndexedDB 存储） */
+export type FollowUpPhotoStage = 'before' | 'during' | 'current';
+
+export interface FollowUpPhoto {
+  id: string;
+  memberId: string;
+  stage: FollowUpPhotoStage;
+  takenDate: string; // YYYY-MM-DD
+  dataUrl: string; // 客户端压缩 JPEG DataURL（<= 300KB）
+  caption?: string;
+}
+
+export type FollowUpScene = 'general' | 'pediatric' | 'dermatology';
+
+export interface FollowUpAppealState {
+  memberId: string;
+  scene: FollowUpScene;
+  chiefComplaintOverride?: string;
+  dermRegions?: string[];
+  dermSymptoms?: string[];
+  selectedAppeals: string[];
+  customAppeal?: string;
+}
+
+/** V4：国家医保局「连续用药管理」截图批量提取契约 */
+export interface MedicareImportedDrug {
+  name: string;
+  spec: string;
+  quantity: string;
+  insuranceClass?: string;
+  unitPrice: number | null;
+}
+
+export interface MedicareImportedVisit {
+  date: string; // YYYY-MM-DD
+  hospital: string;
+  department: string;
+  visitType: string;
+  drugs: MedicareImportedDrug[];
 }
 
 export interface DietaryWarningItem {
