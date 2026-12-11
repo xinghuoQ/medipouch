@@ -1,8 +1,11 @@
 import { db } from '../db/dexieDb';
 import type {
+  FeverMedLog,
   LabRecord,
   MedicationRecord,
   MemberPouch,
+  SymptomRecord,
+  VaccineRecord,
   VisitRecord,
   VitalRecord,
 } from '../types';
@@ -26,6 +29,8 @@ const demoMembers: MemberPouch[] = [
     chronicConditions: ['高血压', '2型糖尿病'],
     emergencyContact: { name: '妈妈', phone: '13800000001' },
     isDemo: true,
+    surgeries: ['2019年 腹腔镜胆囊切除术'],
+    transfusions: ['无输血史'],
   },
   {
     id: 'm_mom',
@@ -39,6 +44,8 @@ const demoMembers: MemberPouch[] = [
     chronicConditions: ['血脂偏高'],
     emergencyContact: { name: '爸爸', phone: '13800000002' },
     isDemo: true,
+    surgeries: [],
+    transfusions: [],
   },
   {
     id: 'm_baby',
@@ -52,6 +59,8 @@ const demoMembers: MemberPouch[] = [
     chronicConditions: [],
     emergencyContact: { name: '妈妈', phone: '13800000001' },
     isDemo: true,
+    surgeries: ['无手术史'],
+    transfusions: ['无输血史'],
   },
   {
     id: 'm_me',
@@ -66,6 +75,8 @@ const demoMembers: MemberPouch[] = [
     emergencyContact: { name: '爸爸', phone: '13800000002' },
     pinHash: DEMO_PIN_HASH,
     isDemo: true,
+    surgeries: [],
+    transfusions: [],
   },
 ];
 
@@ -112,6 +123,20 @@ const demoMedications: MedicationRecord[] = [
     startDate: '2024-01-10',
     isActive: true,
     checkInLogs: checkInLogs(['morning', 'evening'], recentDates.slice(0, 5)),
+  },
+  {
+    id: 'med_dad_atorvastatin',
+    memberId: 'm_dad',
+    brandName: '立普妥',
+    genericName: '阿托伐他汀钙片',
+    activeIngredients: ['阿托伐他汀'],
+    dosage: '20mg 每次1片',
+    frequency: '每日1次 晚间',
+    scheduleType: 'regular',
+    timeSlots: ['bedtime'],
+    startDate: '2026-10-01',
+    isActive: true,
+    checkInLogs: checkInLogs(['bedtime'], recentDates),
   },
   {
     id: 'med_baby_ibuprofen',
@@ -261,19 +286,226 @@ const demoVitals: VitalRecord[] = [
   },
 ];
 
+const DATA_TABLES = [
+  db.members,
+  db.visits,
+  db.labRecords,
+  db.medications,
+  db.vitals,
+  db.symptoms,
+  db.vaccines,
+  db.feverMedLogs,
+] as const;
+
+function localDateStr(d: Date): string {
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${d.getFullYear()}-${m}-${day}`;
+}
+
+function daysFromNow(days: number): Date {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return d;
+}
+
+const HOUR_MS = 60 * 60 * 1000;
+
+/**
+ * V3 幂等增强（每次启动在事务内运行）：
+ * - 全员无损补默认 surgeries/transfusions；
+ * - 仅在演示成员且字段为空时写入演示手术/输血史与他汀用药；
+ * - 固定 id 写入宝宝疫苗/症状/退烧日志/生长曲线，已存在则不覆盖用户编辑；
+ * - 仅对 note='演示样例' 的过期演示记录重锚时间，保证冷却倒计时可见。
+ */
+async function enrichV3Data(): Promise<void> {
+  await db.members.toCollection().modify((member) => {
+    member.surgeries ??= [];
+    member.transfusions ??= [];
+  });
+
+  const dad = await db.members.get('m_dad');
+  if (dad?.isDemo) {
+    if (!dad.surgeries?.length) {
+      await db.members.update('m_dad', {
+        surgeries: ['2019年 腹腔镜胆囊切除术'],
+        transfusions: ['无输血史'],
+      });
+    }
+    if (!(await db.medications.get('med_dad_atorvastatin'))) {
+      const statin = demoMedications.find((m) => m.id === 'med_dad_atorvastatin');
+      if (statin) await db.medications.put(statin);
+    }
+  }
+
+  const baby = await db.members.get('m_baby');
+  if (!baby?.isDemo) return;
+  if (!baby.surgeries?.length) {
+    await db.members.update('m_baby', {
+      surgeries: ['无手术史'],
+      transfusions: ['无输血史'],
+    });
+  }
+
+  const today = localDateStr(new Date());
+  const dueIn7 = localDateStr(daysFromNow(7));
+  const vaccineSeeds: VaccineRecord[] = [
+    {
+      id: 'vac_baby_mmr',
+      memberId: 'm_baby',
+      vaccineName: '麻腮风疫苗',
+      doseLabel: '第2剂',
+      dueDate: '2021-09-15',
+      completedDate: '2021-09-15',
+      status: 'done',
+    },
+    {
+      id: 'vac_baby_dtap',
+      memberId: 'm_baby',
+      vaccineName: '百白破疫苗',
+      doseLabel: '第4剂',
+      dueDate: '2022-03-10',
+      completedDate: '2022-03-10',
+      status: 'done',
+    },
+    {
+      id: 'vac_baby_dt',
+      memberId: 'm_baby',
+      vaccineName: '白破疫苗',
+      doseLabel: '第1剂',
+      dueDate: dueIn7,
+      status: 'upcoming',
+    },
+  ];
+  for (const seed of vaccineSeeds) {
+    const existing = await db.vaccines.get(seed.id);
+    if (!existing) {
+      await db.vaccines.put(seed);
+    } else if (existing.status === 'upcoming' && existing.dueDate < today) {
+      await db.vaccines.update(seed.id, { dueDate: dueIn7 });
+    }
+  }
+
+  const now = Date.now();
+  const symptomId = 'sym_baby_fever';
+  const existingSymptom = await db.symptoms.get(symptomId);
+  if (!existingSymptom) {
+    await db.symptoms.put({
+      id: symptomId,
+      memberId: 'm_baby',
+      recordedAt: new Date(now - 3 * HOUR_MS).toISOString(),
+      symptomName: '发热',
+      severity: 6,
+      temperature: 38.6,
+      trigger: '受凉',
+      note: '演示样例',
+    });
+  } else if (
+    existingSymptom.note === '演示样例' &&
+    now - Date.parse(existingSymptom.recordedAt) > 5 * 24 * HOUR_MS
+  ) {
+    await db.symptoms.update(symptomId, {
+      recordedAt: new Date(now - 3 * HOUR_MS).toISOString(),
+    });
+  }
+
+  const feverLogId = 'fml_baby_ibu';
+  const existingLog = await db.feverMedLogs.get(feverLogId);
+  if (!existingLog) {
+    await db.feverMedLogs.put({
+      id: feverLogId,
+      memberId: 'm_baby',
+      medClass: 'ibuprofen',
+      medName: '美林（布洛芬混悬液）',
+      takenAt: new Date(now - 2 * HOUR_MS).toISOString(),
+      note: '演示样例',
+    });
+  } else if (
+    existingLog.note === '演示样例' &&
+    now - Date.parse(existingLog.takenAt) > 4 * HOUR_MS
+  ) {
+    await db.feverMedLogs.update(feverLogId, {
+      takenAt: new Date(now - 2 * HOUR_MS).toISOString(),
+    });
+  }
+
+  const growthPoints: [number, number, number][] = [
+    [-180, 112, 19.5],
+    [-90, 115, 20.4],
+    [-2, 118, 21.2],
+  ];
+  for (let i = 0; i < growthPoints.length; i += 1) {
+    const [offsetDays, height, weight] = growthPoints[i];
+    const measuredAt = `${localDateStr(daysFromNow(offsetDays))}T09:00:00+08:00`;
+    const heightId = `vital_baby_growth_${i + 1}_h`;
+    const weightId = `vital_baby_growth_${i + 1}_w`;
+    if (!(await db.vitals.get(heightId))) {
+      await db.vitals.put({
+        id: heightId,
+        memberId: 'm_baby',
+        measuredAt,
+        type: 'height',
+        value1: height,
+      });
+    }
+    if (!(await db.vitals.get(weightId))) {
+      await db.vitals.put({
+        id: weightId,
+        memberId: 'm_baby',
+        measuredAt,
+        type: 'weight',
+        value1: weight,
+      });
+    }
+  }
+}
+
+/** 清空全部档案数据（保留 BYOK 等设置），并阻止下次启动自动初始化。 */
+export async function clearAllData(): Promise<void> {
+  await db.transaction(
+    'rw',
+    [...DATA_TABLES, db.appSettings],
+    async () => {
+      for (const table of DATA_TABLES) await table.clear();
+      await db.appSettings.put({ key: 'seedVersion', value: SEED_VERSION });
+    },
+  );
+}
+
+/** 恢复默认一家四口档案：先清空现有数据，再重新播种。 */
+export async function resetToDefaultData(): Promise<void> {
+  await db.transaction(
+    'rw',
+    [...DATA_TABLES, db.appSettings],
+    async () => {
+      for (const table of DATA_TABLES) await table.clear();
+      await db.members.bulkPut(demoMembers);
+      await db.visits.bulkPut(demoVisits);
+      await db.labRecords.bulkPut(demoLabRecords);
+      await db.medications.bulkPut(demoMedications);
+      await db.vitals.bulkPut(demoVitals);
+      await enrichV3Data();
+      await db.appSettings.put({ key: 'seedVersion', value: SEED_VERSION });
+    },
+  );
+}
+
 /**
  * 幂等播种：通过 appSettings.seedVersion 防重复；固定主键 bulkPut 保证重复执行不产生副本。
+ * V3 增强每次启动都执行（幂等、不覆盖用户编辑），保证旧库升级后新表有数据。
  */
 export async function seedDemoData(): Promise<void> {
   await db.transaction(
     'rw',
-    [db.members, db.visits, db.labRecords, db.medications, db.vitals, db.appSettings],
+    [...DATA_TABLES, db.appSettings],
     async () => {
       // 旧演示数据迁移：宝宝档案袋奶黄 → 天空蓝（与爸爸暖杏拉开区分）
       const baby = await db.members.get('m_baby');
       if (baby?.isDemo && baby.themeColor === 'yellow') {
         await db.members.update('m_baby', { themeColor: 'sky' });
       }
+
+      await enrichV3Data();
 
       const current = await db.appSettings.get('seedVersion');
       if (current?.value === SEED_VERSION) return;
@@ -283,6 +515,7 @@ export async function seedDemoData(): Promise<void> {
       await db.labRecords.bulkPut(demoLabRecords);
       await db.medications.bulkPut(demoMedications);
       await db.vitals.bulkPut(demoVitals);
+      await enrichV3Data();
       await db.appSettings.put({ key: 'seedVersion', value: SEED_VERSION });
     },
   );

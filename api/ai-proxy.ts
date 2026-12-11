@@ -214,6 +214,168 @@ async function handleVisionExtract(
   return jsonResponse(200, result as unknown as Record<string, unknown>);
 }
 
+const PDF_LAB_SYSTEM_PROMPT = `你是体检/化验报告批量结构化提取引擎。只输出严格 JSON（不要 markdown、不要解释文字）。
+输出格式：
+{"hospital":"医院名或null","testDate":"YYYY-MM-DD或null","title":"报告标题或null","items":[{"rawName":"项目原始名称","value":数值或null,"unit":"单位","refLow":参考下限数值或null,"refHigh":参考上限数值或null}],"lowConfidenceIndices":[低置信度行的下标数字]}
+
+硬性规则：
+1. 提取提供的文本/图片中所有化验项目行，一行一项，保持原文顺序，不要遗漏。
+2. 读不清、被脱敏或不存在的字段一律置 null（数值字段也置 null）；严禁编造数值、日期、名称。
+3. value/refLow/refHigh 必须是数值或 null；参考区间如 3.9-6.1 拆为 refLow=3.9、refHigh=6.1；只有上限（如 <5.2）则 refLow=null、refHigh=5.2。
+4. 任何数值模糊或缺失的行，把其下标加入 lowConfidenceIndices。
+5. 姓名、证件号、就诊号等隐私字段不要提取。`;
+
+interface PdfLabResult {
+  hospital: string | null;
+  testDate: string | null;
+  title: string | null;
+  items: Array<{
+    rawName: string;
+    value: number | null;
+    unit: string;
+    refLow: number | null;
+    refHigh: number | null;
+  }>;
+  lowConfidenceIndices: number[];
+}
+
+function asNullableString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+function asNullableNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function parsePdfLabJson(raw: string): PdfLabResult | null {
+  let text = raw.trim();
+  const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/);
+  if (fence) text = fence[1].trim();
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null) return null;
+  const obj = parsed as Record<string, unknown>;
+  const rawItems = Array.isArray(obj.items) ? obj.items : [];
+  const lowIndices = new Set<number>(
+    Array.isArray(obj.lowConfidenceIndices)
+      ? obj.lowConfidenceIndices.filter(
+          (i): i is number => typeof i === 'number' && Number.isInteger(i) && i >= 0,
+        )
+      : [],
+  );
+  const items = rawItems.map((raw, index) => {
+    const item = (raw ?? {}) as Record<string, unknown>;
+    const value = asNullableNumber(item.value);
+    if (value == null) lowIndices.add(index);
+    return {
+      rawName: asNullableString(item.rawName) ?? '',
+      value,
+      unit: asNullableString(item.unit) ?? '',
+      refLow: asNullableNumber(item.refLow),
+      refHigh: asNullableNumber(item.refHigh),
+    };
+  });
+  return {
+    hospital: asNullableString(obj.hospital),
+    testDate: asNullableString(obj.testDate),
+    title: asNullableString(obj.title),
+    items,
+    lowConfidenceIndices: [...lowIndices].filter((i) => i < items.length).sort((a, b) => a - b),
+  };
+}
+
+async function handlePdfLabExtract(
+  body: Record<string, unknown>,
+  config: UpstreamConfig,
+): Promise<Response> {
+  const redactedText =
+    typeof body.redactedText === 'string' ? body.redactedText.trim() : '';
+  const pageImages = Array.isArray(body.pageImagesBase64)
+    ? body.pageImagesBase64
+        .filter((img): img is string => typeof img === 'string' && img.length > 0)
+        .slice(0, 4)
+    : [];
+  if (!redactedText && pageImages.length === 0) {
+    return jsonResponse(400, {
+      error: 'BAD_REQUEST',
+      message: '缺少已脱敏 PDF 文本或页面图片',
+    });
+  }
+
+  const userContent: Array<Record<string, unknown>> =
+    pageImages.length > 0
+      ? [
+          {
+            type: 'text',
+            text: '以下是体检/化验 PDF 渲染页图片，请提取全部化验项目行，按系统要求输出严格 JSON。',
+          },
+          ...pageImages.map((img) => ({
+            type: 'image_url',
+            image_url: {
+              url: img.startsWith('data:') ? img : `data:image/jpeg;base64,${img}`,
+            },
+          })),
+        ]
+      : [
+          {
+            type: 'text',
+            text: `以下是已脱敏的体检/化验 PDF 文本，请提取全部化验项目行，按系统要求输出严格 JSON。\n\n${redactedText.slice(0, 24000)}`,
+          },
+        ];
+
+  let upstream: Response;
+  try {
+    upstream = await fetch(`${config.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: pageImages.length > 0 ? config.vlmModel : config.chatModel,
+        temperature: 0,
+        max_tokens: 4096,
+        messages: [
+          { role: 'system', content: PDF_LAB_SYSTEM_PROMPT },
+          { role: 'user', content: userContent },
+        ],
+      }),
+    });
+  } catch {
+    return jsonResponse(502, {
+      error: 'UPSTREAM_NETWORK',
+      message: '无法连接 AI 服务，请检查网络后重试，或转为手动录入',
+    });
+  }
+
+  if (!upstream.ok) {
+    return jsonResponse(502, {
+      error: 'UPSTREAM_ERROR',
+      message: `AI 服务返回错误（${upstream.status}），请稍后重试或转为手动录入`,
+    });
+  }
+
+  const data = (await upstream.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const content = data.choices?.[0]?.message?.content ?? '';
+  const result = parsePdfLabJson(content);
+  if (!result) {
+    return jsonResponse(502, {
+      error: 'BAD_MODEL_OUTPUT',
+      message: '批量提取结果格式异常，请重试或转为手动录入',
+    });
+  }
+  return jsonResponse(200, result as unknown as Record<string, unknown>);
+}
+
 const CHAT_SYSTEM_PROMPT = `你是「家医袋」健康信息整理助手。仅作健康信息整理与科普，不构成临床诊断或处方建议。
 硬性规则：
 1. 提供的 DeterministicSnapshot JSON 是唯一事实来源：所有数值、参考区间、正常/异常判定、趋势预警、用药安全警报均已在本地确定性计算完成。你只能转述与解释，严禁新增、修改或编造任何数值与判定。
@@ -370,6 +532,7 @@ export async function handleRequest(request: Request, env?: ProxyEnv): Promise<R
   }
 
   if (body.action === 'vision_extract') return handleVisionExtract(body, config);
+  if (body.action === 'pdf_lab_extract') return handlePdfLabExtract(body, config);
   if (body.action === 'chat_stream') return handleChatStream(body, config);
   return jsonResponse(400, { error: 'BAD_REQUEST', message: '未知 action' });
 }

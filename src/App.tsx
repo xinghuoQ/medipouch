@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ChevronLeft, Hammer } from 'lucide-react';
 import BottomNav, { type NavTab } from './components/BottomNav';
+import EnginePerspective from './components/EnginePerspective';
 import ShelfHome from './pages/ShelfHome';
 import PouchDetail from './pages/PouchDetail';
 import CaptureFlow from './pages/CaptureFlow';
@@ -12,7 +13,7 @@ import type { MemberPouch } from './types';
 type View =
   | { name: 'shelf' }
   | { name: 'detail'; memberId: string }
-  | { name: 'capture'; demo?: 'duplicate_drug' | 'lab_report' }
+  | { name: 'capture' }
   | { name: 'hospital'; memberId?: string };
 
 const DEMO_ORDER = ['m_dad', 'm_mom', 'm_baby', 'm_me'];
@@ -53,9 +54,9 @@ function PlaceholderView({
 export default function App() {
   const [members, setMembers] = useState<MemberPouch[]>([]);
   const [ready, setReady] = useState(false);
-  const [elderMode, setElderMode] = useState(false);
   const [unlockedIds, setUnlockedIds] = useState<string[]>([]);
   const [view, setView] = useState<View>({ name: 'shelf' });
+  const [focusMemberId, setFocusMemberId] = useState('m_dad');
 
   const loadMembers = useCallback(async () => {
     const list = await db.members.toArray();
@@ -74,9 +75,7 @@ export default function App() {
     let cancelled = false;
     (async () => {
       await seedDemoData();
-      const setting = await db.appSettings.get('elderMode');
       if (cancelled) return;
-      setElderMode(setting?.value === '1');
       await loadMembers();
       if (!cancelled) setReady(true);
     })();
@@ -84,17 +83,6 @@ export default function App() {
       cancelled = true;
     };
   }, [loadMembers]);
-
-  const toggleElder = useCallback(() => {
-    setElderMode((prev) => {
-      const next = !prev;
-      void db.appSettings.put({
-        key: 'elderMode',
-        value: next ? '1' : '0',
-      });
-      return next;
-    });
-  }, []);
 
   const unlockMember = useCallback((memberId: string) => {
     setUnlockedIds((prev) =>
@@ -124,20 +112,26 @@ export default function App() {
       ? members.find((member) => member.id === view.memberId)
       : undefined;
 
+  const focusMember =
+    members.find((member) => member.id === focusMemberId) ?? null;
+  const focusLocked = focusMember
+    ? Boolean(focusMember.pinHash) && !unlockedIds.includes(focusMember.id)
+    : false;
+
   return (
-    <>
-      <div className="mx-auto min-h-dvh w-full max-w-[430px] md:shadow-[0_0_40px_rgba(15,23,42,0.10)] md:ring-1 md:ring-slate-200/60">
+    <div className="lg:flex lg:min-h-dvh lg:items-start lg:justify-center lg:gap-8 lg:bg-slate-100/80 lg:px-6 lg:py-6">
+      <div className="relative mx-auto min-h-dvh w-full max-w-[430px] md:shadow-[0_0_40px_rgba(15,23,42,0.10)] md:ring-1 md:ring-slate-200/60 lg:h-[calc(100dvh-3rem)] lg:min-h-0 lg:overflow-hidden lg:rounded-[28px] lg:bg-white lg:shadow-[0_16px_60px_rgba(15,23,42,0.16)] lg:ring-slate-300/70">
+      <div className="lg:h-full lg:overflow-y-auto">
       {view.name === 'shelf' && (
         <ShelfHome
           members={members}
           ready={ready}
-          elderMode={elderMode}
-          onToggleElder={toggleElder}
           unlockedIds={unlockedIds}
           onUnlock={unlockMember}
-          onOpenPouch={(memberId) => setView({ name: 'detail', memberId })}
-          onOpenCaptureDemo={(demo) => setView({ name: 'capture', demo })}
-          onOpenHospital={(memberId) => setView({ name: 'hospital', memberId })}
+          onOpenPouch={(memberId) => {
+            setFocusMemberId(memberId);
+            setView({ name: 'detail', memberId });
+          }}
           onMembersChanged={loadMembers}
         />
       )}
@@ -146,11 +140,11 @@ export default function App() {
         (activeMember ? (
           <PouchDetail
             member={activeMember}
-            elderMode={elderMode}
             onBack={() => setView({ name: 'shelf' })}
-            onOpenIce={() =>
-              setView({ name: 'hospital', memberId: activeMember.id })
-            }
+            onOpenIce={() => {
+              setFocusMemberId(activeMember.id);
+              setView({ name: 'hospital', memberId: activeMember.id });
+            }}
           />
         ) : (
           <PlaceholderView
@@ -163,9 +157,12 @@ export default function App() {
       {view.name === 'capture' && (
         <CaptureFlow
           members={members}
-          initialDemo={view.demo}
           onBack={() => setView({ name: 'shelf' })}
-          onSaved={(memberId) => setView({ name: 'detail', memberId })}
+          onSaved={(memberId) => {
+            setFocusMemberId(memberId);
+            setView({ name: 'detail', memberId });
+          }}
+          onMemberChange={setFocusMemberId}
         />
       )}
 
@@ -175,12 +172,15 @@ export default function App() {
           initialMemberId={view.memberId}
           unlockedIds={unlockedIds}
           onUnlock={unlockMember}
-          onMembersChanged={loadMembers}
+          onMemberChange={setFocusMemberId}
         />
       )}
       </div>
 
       {showNav && <BottomNav active={navTab} onNavigate={handleNavigate} />}
-    </>
+      </div>
+
+      <EnginePerspective member={focusMember} locked={focusLocked} />
+    </div>
   );
 }

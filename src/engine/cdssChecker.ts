@@ -1,5 +1,11 @@
 import drugDb from '../data/drugRulesDb.json';
-import type { AlertSeverity, MedicationRecord, SafetyAlert } from '../types';
+import type {
+  AlertSeverity,
+  DietaryWarningItem,
+  FeverMedClass,
+  MedicationRecord,
+  SafetyAlert,
+} from '../types';
 
 export interface DrugEntry {
   id: string;
@@ -7,6 +13,9 @@ export interface DrugEntry {
   brandNames: string[];
   activeIngredients: string[];
   allergyClass: string | null;
+  usageSummary: string;
+  dietaryWarnings: string[];
+  feverMedClass?: FeverMedClass;
 }
 
 export interface DdiPair {
@@ -116,6 +125,32 @@ export function checkMedicationSafety(
   }
 
   return alerts;
+}
+
+/** 汇集在用药的饮食与行为禁忌（按 品牌名+禁忌文本 去重，供长辈卡片 / TTS / 快照消费）。 */
+export function collectDietaryWarnings(
+  meds: MedicationRecord[],
+): DietaryWarningItem[] {
+  const items: DietaryWarningItem[] = [];
+  const seen = new Set<string>();
+  for (const med of meds) {
+    if (!med.isActive) continue;
+    const entry =
+      resolveDrugEntry(med.brandName) ?? resolveDrugEntry(med.genericName);
+    if (!entry) continue;
+    for (const warning of entry.dietaryWarnings) {
+      const key = `${med.brandName}|${warning}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push({
+        drugName: med.brandName,
+        genericName: med.genericName,
+        warning,
+        severity: 'warning',
+      });
+    }
+  }
+  return items;
 }
 
 /** 检查成员全部在用药之间的相互作用 / 重复成分，以及每种药的过敏冲突（去重）。 */

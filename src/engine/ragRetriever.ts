@@ -24,6 +24,9 @@ export interface ScoredSnippet {
 
 const snippets = (guidelineDb as { snippets: GuidelineSnippet[] }).snippets;
 
+/** 端侧指南白名单总条数（供透视台展示就绪状态）。 */
+export const GUIDELINE_POOL_SIZE = snippets.length;
+
 /** 人群划分：child < 14，elder >= 60，其余 adult。 */
 export function ageGroupOf(age: number): AgeGroup {
   if (age < 14) return 'child';

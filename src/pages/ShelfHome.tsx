@@ -1,17 +1,18 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import {
-  Accessibility,
   AlertTriangle,
-  FileHeart,
+  BookOpen,
   Lock,
   Pencil,
   Pill,
   Plus,
-  ShieldAlert,
+  Settings,
   TrendingUp,
   X,
 } from 'lucide-react';
 import PinModal, { sha256Hex } from '../components/PinModal';
+import SettingsDrawer from '../components/SettingsDrawer';
+import KnowledgeLookupModal from '../components/KnowledgeLookupModal';
 import { db } from '../db/dexieDb';
 import { DEMO_PIN_HASH } from '../data/demoSeed';
 import {
@@ -23,13 +24,9 @@ import type { Gender, MemberPouch } from '../types';
 interface ShelfHomeProps {
   members: MemberPouch[];
   ready: boolean;
-  elderMode: boolean;
-  onToggleElder: () => void;
   unlockedIds: string[];
   onUnlock: (memberId: string) => void;
   onOpenPouch: (memberId: string) => void;
-  onOpenCaptureDemo: (demo: 'duplicate_drug' | 'lab_report') => void;
-  onOpenHospital: (memberId: string) => void;
   onMembersChanged: () => void | Promise<void>;
 }
 
@@ -107,6 +104,14 @@ function splitTags(raw: string): string[] {
     .filter(Boolean);
 }
 
+/** 手术/输血史条目内含空格（如「2019年 胆囊切除术」），仅按顿号/逗号/分号分隔。 */
+function splitHistoryTags(raw: string): string[] {
+  return raw
+    .split(/[、,，;；]+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
 interface EditorForm {
   name: string;
   relation: string;
@@ -116,6 +121,8 @@ interface EditorForm {
   themeColor: MemberPouch['themeColor'];
   allergies: string;
   chronicConditions: string;
+  surgeries: string;
+  transfusions: string;
   contactName: string;
   contactPhone: string;
   pin: string;
@@ -161,6 +168,8 @@ function PouchEditorModal({
     themeColor: member?.themeColor ?? 'mint',
     allergies: member ? member.allergies.join('、') : '',
     chronicConditions: member ? member.chronicConditions.join('、') : '',
+    surgeries: member?.surgeries?.join('、') ?? '',
+    transfusions: member?.transfusions?.join('、') ?? '',
     contactName: member?.emergencyContact?.name ?? '',
     contactPhone: member?.emergencyContact?.phone ?? '',
     pin: '',
@@ -218,6 +227,8 @@ function PouchEditorModal({
         themeColor: form.themeColor,
         allergies: splitTags(form.allergies),
         chronicConditions: splitTags(form.chronicConditions),
+        surgeries: splitHistoryTags(form.surgeries),
+        transfusions: splitHistoryTags(form.transfusions),
         emergencyContact:
           contactName || contactPhone
             ? { name: contactName || '紧急联系人', phone: contactPhone }
@@ -364,6 +375,26 @@ function PouchEditorModal({
             />
           </Field>
 
+          <Field label="手术史（用、或逗号分隔）">
+            <input
+              value={form.surgeries}
+              onChange={(event) => set('surgeries', event.target.value)}
+              placeholder="如：2019年 腹腔镜胆囊切除术"
+              data-surgeries-input
+              className={inputClass}
+            />
+          </Field>
+
+          <Field label="输血史（用、或逗号分隔）">
+            <input
+              value={form.transfusions}
+              onChange={(event) => set('transfusions', event.target.value)}
+              placeholder="如：2019年 术中输血400ml；无则填「无输血史」"
+              data-transfusions-input
+              className={inputClass}
+            />
+          </Field>
+
           <div className="grid grid-cols-2 gap-3">
             <Field label="紧急联系人">
               <input
@@ -465,17 +496,15 @@ function PouchEditorModal({
 export default function ShelfHome({
   members,
   ready,
-  elderMode,
-  onToggleElder,
   unlockedIds,
   onUnlock,
   onOpenPouch,
-  onOpenCaptureDemo,
-  onOpenHospital,
   onMembersChanged,
 }: ShelfHomeProps) {
   const [summaries, setSummaries] = useState<Record<string, PouchSummary>>({});
-  const [bannerDismissed, setBannerDismissed] = useState(false);
+  const [vaccineBadges, setVaccineBadges] = useState<Record<string, number>>({});
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [knowledgeOpen, setKnowledgeOpen] = useState(false);
   const [pinTarget, setPinTarget] = useState<{
     member: MemberPouch;
     next: 'open' | 'edit';
@@ -487,20 +516,42 @@ export default function ShelfHome({
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [meds, labs] = await Promise.all([
+      const [meds, labs, upcomingVaccines] = await Promise.all([
         db.medications.toArray(),
         db.labRecords.toArray(),
+        db.vaccines.where('status').equals('upcoming').toArray(),
       ]);
       if (cancelled) return;
       const next: Record<string, PouchSummary> = {};
+      const badges: Record<string, number> = {};
+      const year = new Date().getFullYear();
+      const now = new Date();
+      const todayStart = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate(),
+      ).getTime();
       for (const member of members) {
         next[member.id] = buildPouchSummary(
           member,
           meds.filter((med) => med.memberId === member.id),
           labs.filter((lab) => lab.memberId === member.id),
         );
+        if (year - member.birthYear < 14) {
+          const dueDates = upcomingVaccines
+            .filter((vaccine) => vaccine.memberId === member.id)
+            .map((vaccine) => vaccine.dueDate)
+            .sort();
+          if (dueDates.length > 0) {
+            badges[member.id] = Math.round(
+              (new Date(`${dueDates[0]}T00:00:00`).getTime() - todayStart) /
+                86400000,
+            );
+          }
+        }
       }
       setSummaries(next);
+      setVaccineBadges(badges);
     })();
     return () => {
       cancelled = true;
@@ -543,26 +594,27 @@ export default function ShelfHome({
   return (
     <main className="mx-auto min-h-dvh w-full max-w-[430px] px-4 pb-28 pt-2">
       <header className="flex h-11 items-center gap-2">
-        <h1
-          className={`min-w-0 flex-1 truncate font-bold tracking-tight text-slate-900 ${
-            elderMode ? 'text-xl' : 'text-lg'
-          }`}
-        >
+        <h1 className="min-w-0 flex-1 truncate text-lg font-bold tracking-tight text-slate-900">
           家医袋
         </h1>
         <button
           type="button"
-          onClick={onToggleElder}
-          aria-pressed={elderMode}
-          aria-label="大字模式"
-          className={`flex h-11 shrink-0 items-center gap-1 rounded-xl px-2 text-xs ring-1 ${
-            elderMode
-              ? 'bg-teal-600 font-medium text-white ring-teal-600'
-              : 'bg-white text-slate-600 ring-slate-200'
-          }`}
+          onClick={() => setKnowledgeOpen(true)}
+          aria-label="查药/指南"
+          title="查药/指南"
+          data-knowledge-open
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white text-teal-700 ring-1 ring-teal-200 active:bg-teal-50"
         >
-          <Accessibility size={16} />
-          大字
+          <BookOpen size={17} />
+        </button>
+        <button
+          type="button"
+          onClick={() => setSettingsOpen(true)}
+          aria-label="设置"
+          data-settings-open
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-500 ring-1 ring-slate-200 bg-white active:bg-slate-100"
+        >
+          <Settings size={17} />
         </button>
         <button
           type="button"
@@ -577,46 +629,6 @@ export default function ShelfHome({
       <p className="mt-0.5 truncate text-[11px] leading-4 text-slate-400">
         仅作健康信息整理与科普，不构成临床诊断或处方建议
       </p>
-
-      {!bannerDismissed && (
-        <section
-          aria-label="快速体验"
-          className="relative mt-2 rounded-2xl bg-white/85 py-2 pl-2 pr-1 shadow-sm ring-1 ring-slate-200/70"
-        >
-          <button
-            type="button"
-            onClick={() => setBannerDismissed(true)}
-            aria-label="关闭快速体验提示"
-            className="absolute -right-0.5 -top-0.5 flex h-11 w-11 items-center justify-center rounded-xl text-slate-400 active:bg-slate-100"
-          >
-            <X size={15} />
-          </button>
-          <p className="pl-1 text-[11px] font-medium text-slate-500">
-            20 秒快速体验
-            <span className="ml-1.5 rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-600 ring-1 ring-amber-100">
-              演示样例
-            </span>
-          </p>
-          <div className="mt-1 flex gap-2">
-            <button
-              type="button"
-              onClick={() => onOpenCaptureDemo('duplicate_drug')}
-              className="flex min-h-11 flex-1 items-center justify-center gap-1 rounded-xl bg-red-50 px-1 text-[11px] font-medium text-red-600 ring-1 ring-red-100 active:bg-red-100"
-            >
-              <ShieldAlert size={14} className="shrink-0" />
-              试拍重复用药拦截
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenHospital('m_dad')}
-              className="flex min-h-11 flex-1 items-center justify-center gap-1 rounded-xl bg-teal-50 px-1 text-[11px] font-medium text-teal-700 ring-1 ring-teal-100 active:bg-teal-100"
-            >
-              <FileHeart size={14} className="shrink-0" />
-              看爸爸30秒复诊卡
-            </button>
-          </div>
-        </section>
-      )}
 
       <div className="mt-3 flex h-5 items-center justify-between">
         <h2 className="text-sm font-semibold text-slate-700">家人档案袋</h2>
@@ -666,37 +678,20 @@ export default function ShelfHome({
                     className={`block w-full rounded-2xl rounded-tl-sm bg-gradient-to-br p-3.5 pr-12 text-left shadow-sm ring-1 ${theme.card}`}
                   >
                     <div className="flex min-w-0 items-center gap-1.5">
-                      <span
-                        className={`truncate font-bold text-slate-900 ${
-                          elderMode ? 'text-xl' : 'text-lg'
-                        }`}
-                      >
+                      <span className="truncate text-lg font-bold text-slate-900">
                         {member.name}
                       </span>
                       {locked && (
                         <Lock size={14} className="shrink-0 text-slate-400" />
                       )}
-                      {member.isDemo && (
-                        <span className="shrink-0 rounded-full bg-white/80 px-1.5 py-0.5 text-[10px] text-slate-400 ring-1 ring-slate-200">
-                          演示
-                        </span>
-                      )}
                     </div>
-                    <p
-                      className={`mt-0.5 truncate text-slate-500 ${
-                        elderMode ? 'text-sm' : 'text-xs'
-                      }`}
-                    >
+                    <p className="mt-0.5 truncate text-xs text-slate-500">
                       {member.gender === 'male' ? '男' : '女'} · {age} 岁 ·{' '}
                       {member.bloodType ? `${member.bloodType} 型` : '血型未知'}
                     </p>
 
                     {locked ? (
-                      <p
-                        className={`mt-2.5 flex items-center gap-1 text-slate-400 ${
-                          elderMode ? 'text-sm' : 'text-xs'
-                        }`}
-                      >
+                      <p className="mt-2.5 flex items-center gap-1 text-xs text-slate-400">
                         <Lock size={12} />
                         敏感信息已加密锁定，点击输入 PIN 查看
                       </p>
@@ -725,6 +720,16 @@ export default function ShelfHome({
                           )}
                         </div>
                         <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+                          {vaccineBadges[member.id] != null && (
+                            <span className="flex items-center gap-1 rounded-full bg-sky-100 px-2 py-0.5 font-medium text-sky-700 ring-1 ring-sky-200">
+                              💉{' '}
+                              {vaccineBadges[member.id] > 0
+                                ? `${vaccineBadges[member.id]}天后打疫苗`
+                                : vaccineBadges[member.id] === 0
+                                  ? '今天打疫苗'
+                                  : '疫苗已逾期'}
+                            </span>
+                          )}
                           <span
                             className={`flex items-center gap-1 rounded-full px-2 py-0.5 ring-1 ${
                               summary.pendingMeds > 0
@@ -786,6 +791,21 @@ export default function ShelfHome({
           member={editor.member}
           onClose={() => setEditor(null)}
           onSaved={onMembersChanged}
+        />
+      )}
+
+      {settingsOpen && (
+        <SettingsDrawer
+          members={members}
+          onClose={() => setSettingsOpen(false)}
+          onMembersChanged={onMembersChanged}
+        />
+      )}
+
+      {knowledgeOpen && (
+        <KnowledgeLookupModal
+          members={members}
+          onClose={() => setKnowledgeOpen(false)}
         />
       )}
     </main>

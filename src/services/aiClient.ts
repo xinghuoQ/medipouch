@@ -104,6 +104,31 @@ export async function visionExtract(
   return (await res.json()) as VisionExtractResult;
 }
 
+export interface PdfLabExtractItem {
+  rawName: string;
+  value: number | null;
+  unit: string;
+  refLow: number | null;
+  refHigh: number | null;
+}
+
+export interface PdfLabExtractResult {
+  hospital: string | null;
+  testDate: string | null;
+  title: string | null;
+  items: PdfLabExtractItem[];
+  lowConfidenceIndices: number[];
+}
+
+/** Action 3：体检 PDF 批量化验提取（仅发送已脱敏文本 / 渲染页图）。 */
+export async function pdfLabExtract(payload: {
+  redactedText?: string;
+  pageImagesBase64?: string[];
+}): Promise<PdfLabExtractResult> {
+  const res = await postProxy({ action: 'pdf_lab_extract', ...payload });
+  return (await res.json()) as PdfLabExtractResult;
+}
+
 export interface ChatStreamOptions {
   mode: 'snapshot_explain' | 'rag_qa';
   userQuery: string;

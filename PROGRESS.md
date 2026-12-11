@@ -548,3 +548,146 @@ M8 UI probe: 20/20 PASS
 ```
 
 截图：`artifacts/probe/`（01_shelf_390 / 02_pouch_detail_390 / 03_capture_390 / 04_demo1_duplicate_alert_390 / 05_hospital_summary_390 / 06_shelf_1280 / 07_hospital_1280）。
+
+---
+
+## V3-M0 — 移除大字（elderMode）功能 ✅
+
+**完成日期**: 2026-12-10
+**状态**: DoD 全部通过
+
+### 已完成
+
+- `App.tsx`：删除 `elderMode` state、`toggleElder`、`appSettings.elderMode` 读写与向下传参（存量 IndexedDB 中的 `elderMode` 设置键不再读取，非破坏保留）。
+- `ShelfHome.tsx`：删除「大字」开关按钮与 `Accessibility` 图标引用，全部 `elderMode` 条件字号还原为标准字号；顶栏保留 ⚙️ 设置 + `+ 新建档案袋`（📖 查药/指南按钮将于 V3-M3 加入并复核 390px 布局）。
+- `PouchDetail.tsx`：删除 `elderMode` prop 与 19 处条件字号；`🔊 念给我听`（体检摘要 / 今日用药）改为**常驻显示**，`speechService.ts` 未改动（zh-CN / rate 0.85）。
+- `AiAssistantDrawer.tsx`：删除 `elderMode` prop 与条件字号。
+- `demoSeed.ts`：仅更新一处注释文案；`dexieDb.ts` / `index.css` 无改动（本就无 elder CSS / schema 关联）。
+- 全库 `elderMode` / `大字` 出现次数：**0**。
+
+### 验证记录
+
+`npm run build`（`tsc --noEmit && vite build`）退出码 0：
+
+```text
+✓ 2847 modules transformed.
+dist/assets/index-Cb4IlB2r.css   45.52 kB │ gzip:   8.51 kB
+dist/assets/index-DRaSqI-c.js   991.23 kB │ gzip: 293.49 kB
+✓ built in 2.57s
+PWA precache 15 entries (1023.33 KiB)
+```
+
+`node scripts/verify_rules.mjs` 退出码 0：`30/30 PASS`。
+
+`node scripts/ui_probe.mjs` 退出码 0：`32/32 PASS`（脚本本就无大字断言）：
+
+```text
+firstPouchTop: 122 (<= 220)
+ShelfHome / PouchDetail / CaptureFlow / HospitalHub 390 与 1280 均 0 横向溢出
+consoleErrors: 0  pageErrors: 0
+screenshots: artifacts/probe/
+```
+
+---
+
+## V3-M1 — Dexie 迁移 + 医疗数据资产增强 ✅
+
+**完成日期**: 2026-12-10
+**状态**: DoD 全部通过（含 V2→V3 旧库升级浏览器实测）
+
+### 已完成
+
+- `types.ts`：`MemberPouch` 新增可选 `surgeries?` / `transfusions?`；新增 `SymptomRecord`、`VaccineRecord`、`FeverMedClass`、`FeverMedLog`、`AntipyreticGuardStatus`、`DietaryWarningItem`（字段与 spec §3 一致）。
+- `dexieDb.ts`：`version(2).stores` 新增 `symptoms: 'id, memberId, recordedAt'`、`vaccines: 'id, memberId, dueDate, status'`、`feverMedLogs: 'id, memberId, medClass, takenAt'`；`.upgrade` 对既有成员无损补 `surgeries: []` / `transfusions: []`，V1 数据零破坏。
+- `drugRulesDb.json`：`version 3.0`，**91 药**（新增四环素类 `doxycycline` 盐酸多西环素片/强力霉素）全部补齐 `usageSummary`（通俗 1-2 句）+ `dietaryWarnings[]`：他汀/西柚+限酒、头孢&甲硝唑/服药及停药 7 天禁酒（双硫仑）、阿司匹林&NSAIDs/餐后防伤胃+忌酒+勿叠加复方感冒药、降压药&坦索罗辛/缓慢起身防体位性低血压、喹诺酮&四环素/避牛奶钙片铁剂间隔 2h、华法林/绿叶菜稳定、左甲状腺素/空腹与奶钙铁隔 4h、催眠药/严禁酒；外用药 `dietaryWarnings: []`。`ibuprofen_sr`/`ibuprofen_susp` 标记 `feverMedClass: 'ibuprofen'`，`paracetamol`/`acetaminophen_complex` 标记 `'acetaminophen'`。
+- `cdssChecker.ts`：`DrugEntry` 扩展 `usageSummary` / `dietaryWarnings` / `feverMedClass?` 字段（检查逻辑未动）。
+- `demoSeed.ts`：`SEED_VERSION` 保持 `m1-v1`（不整库重播，防覆盖用户编辑）；新增每次启动运行的幂等 `enrichV3Data()`：全员补默认数组；爸爸（isDemo 且为空时）补 `2019年 腹腔镜胆囊切除术`/`无输血史` + 新增在用 `立普妥（阿托伐他汀钙片）20mg 每晚`（固定 id `med_dad_atorvastatin`，含西柚禁忌）；宝宝补 `无手术史`/`无输血史` + 3 条疫苗（麻腮风第2剂 done、百白破第4剂 done、白破第1剂 upcoming 今天+7）+ 发热症状 38.6°C（now-3h）+ 布洛芬退烧日志（now-2h，冷却倒计时可见）+ 3 组身高体重生长点（112/115/118cm，19.5/20.4/21.2kg）。过期重锚仅限 `note='演示样例'` 记录（退烧日志>4h、症状>5d、upcoming 疫苗过期）。`DATA_TABLES`/清空/重置事务同步扩至 8 张数据表，重置会重建 V3 资产。
+
+### 验证记录
+
+`npm run build`（`tsc --noEmit && vite build`）退出码 0：
+
+```text
+dist/assets/index-DgQwh6nm.js   1,011.47 kB │ gzip: 299.36 kB
+✓ built in 1.94s
+PWA precache 15 entries (1043.09 KiB)
+```
+
+`node scripts/verify_rules.mjs` 退出码 0：`30/30 PASS`。
+
+`node scripts/ui_probe.mjs` 退出码 0：`32/32 PASS`：
+
+```text
+firstPouchTop: 122 (<= 220)
+consoleErrors: 0  pageErrors: 0
+screenshots: artifacts/probe/
+```
+
+**V2→V3 升级实测**（临时 Playwright 脚本，Edge headless + vite preview 4175）：手工构造 V1 旧库（2 成员无 surgeries、1 条旧药、seedVersion=m1-v1）后加载应用，15/15 PASS：
+
+```text
+PASS Dexie 升级到 version 2（IDB 内部 ×10） — version=20
+PASS 成员数保持 2（不重播 V2 种子）
+PASS 爸爸补演示手术/输血史 / 宝宝补默认手术/输血史
+PASS 爸爸新增立普妥且不重复旧药 — meds=med_dad_amlodipine,med_dad_atorvastatin
+PASS 疫苗 3 条（2 done + 1 upcoming） / upcoming dueDate = 今天+7
+PASS 发热症状 1 条 38.6°C / 退烧日志 1 条（布洛芬 2 小时前）
+PASS 生长曲线 6 点（3 身高 + 3 体重）
+PASS 二次加载无重复记录
+PASS consoleErrors === 0 / pageErrors === 0
+V2->V3 upgrade probe: ALL PASS
+```
+
+---
+
+## V3-M2 — 儿童守护套件（age<14 自动激活）✅
+
+**完成日期**: 2026-12-10
+**状态**: DoD 全部通过（含功能探针实测 20/20）
+
+### 已完成
+
+- `engine/pediatricGuard.ts`（新增，纯函数）：`evaluateAntipyreticGuard(logs, medClass, nowIso)` —— 布洛芬 6h / 对乙酰氨基酚 4h 最小间隔，24h 均 4 次锁；精确 `remainingCooldownMinutes`（向上取整防提前放行）、`dosesLast24h`、`canTakeNow`、`blockReason`（max_24h_reached 优先于 cooldown）；`maxLockReleaseAt` 计算次数锁最早解除时间；`PEDIATRIC_RED_FLAGS` 6 项权威红旗清单。**零剂量计算**。
+- `components/PediatricPanel.tsx`（新增）：`PediatricPanel`（双退烧冷却卡：倒计时 + x/4 次 + 30s 心跳刷新 +「记录服药」；冷却/满次时红色 alertdialog 拦截弹窗，明示剩余等待时间与复方感冒药叠加警告；可折叠高热红旗清单；疫苗本：upcoming 倒计时/逾期提示 + 一键标记已种 + 自定义添加）与 `PediatricGrowthCard`（Recharts 身高/体重切换折线 + 快捷录入）。
+- `PouchDetail.tsx`：`isPediatric = age < 14`；冷却套件置顶「在吃什么药」tab，生长曲线卡入「体检与指标」tab；其余 tab/视图结构未动。
+- `ShelfHome.tsx`：儿童档案袋封面新增 `💉 N天后打疫苗` 天蓝徽章（取最早 upcoming dueDate，今天/逾期分支文案）；返回档案架时组件重挂载即刷新。
+
+### 验证记录
+
+`npm run build` 退出码 0：`✓ built in 1.88s`，PWA precache 15 entries (1060.43 KiB)。
+
+`node scripts/verify_rules.mjs` 退出码 0：`30/30 PASS`。
+
+`node scripts/ui_probe.mjs` 退出码 0：`32/32 PASS`，firstPouchTop=122，consoleErrors=0。
+
+**M2 功能探针**（临时 Playwright 脚本，Edge headless 390×844 + vite preview 4176）20/20 PASS：
+
+```text
+PASS 首页宝宝袋显示疫苗倒计时徽章（7天后打疫苗）
+PASS 宝宝袋自动显示退烧安全锁 / 布洛芬冷却倒计时可见 / 24h 已服 1/4 次
+PASS 冷却期记录触发红色拦截弹窗（含剩余等待时间 + 复方感冒药叠加警告）
+PASS 拦截后未写入新退烧日志 — count=1
+PASS 对乙酰氨基酚允许记录（无拦截弹窗）/ 写入日志 +1 / 进入 4h 冷却
+PASS 红旗清单展开 / 生长曲线折线渲染 / 体重切换 21.2 kg
+PASS 390px 零横向溢出 — overflow=0
+PASS 标记已种后返回首页疫苗徽章即时消失
+PASS consoleErrors === 0 / pageErrors === 0
+M2 pediatric probe: ALL PASS
+```
+
+## V3-M3 查药/指南抽屉 + 一键核对 ✅
+- 已完成：新建 KnowledgeLookupModal.tsx 双 tab 抽屉（药说明书：91 药即时搜索商品名/通用名/成分 + 分类 chips + 琥珀色饮食禁忌卡 + 参考用法/过敏大类；指南库：67 条搜索 + 全部/长辈/成人/儿童筛选 + 展开全文 + sourceName 出处）；成员选择器 +「一键核对：能不能给X吃？」实时调用 checkMedicationSafety 出绿卡/红卡；指南「结合家人档案问 AI」经 AiAssistantDrawer 新增 initialQuestion prop 预填问答；ShelfHome 顶栏与 PouchDetail 头部新增紧凑 📖 按钮（data-knowledge-open）。
+- 验证记录：npm run build 退出码 0（✓ built in 1.83s，PWA precache 15 entries）；node scripts/verify_rules.mjs → 30/30 PASS；node scripts/ui_probe.mjs → 32/32 PASS（firstPouchTop=122，console/pageErrors=0）；M3 临时功能探针 25/25 PASS：压氏达×爸爸→红卡「重复成分：氨氯地平（络活喜）」、阿莫西林×宝宝→红卡「过敏冲突：青霉素类」、蒙脱石散×爸爸→绿卡、搜索过滤 28ms、390px 顶栏/头部零横向溢出、AI 抽屉问答模式预填生效。
+
+## V3-M4 手术输血/症状日记/长辈饮食禁忌 ✅
+- 已完成：成员编辑弹窗新增手术史/输血史字段（splitHistoryTags 仅按顿号/逗号/分号分隔，保留条目内空格）；HospitalHub 复诊一页纸与 ICE 急救卡新增「手术史/输血史（术前重要）」节；PouchDetail 时间轴 tab 新增「就诊记录 | 症状日记」切换 + 快速记录弹窗（症状名/严重度 1–10 滑块/体温 30–45 校验/诱因/备注）+ 删除；cdssChecker 新增 collectDietaryWarnings，DeterministicSnapshot 附 dietaryWarnings 与近 7 天 recentSymptoms（PouchDetail/HospitalHub/查药问AI 均传入 symptoms）；≥60 岁「在吃什么药」顶部钉琥珀色「⚠️ 长辈服药饮食与行为禁忌」卡；medsSpeechText 追加禁忌朗读（speechService 默认 rate 0.85 zh-CN）。
+- 验证记录：npm run build 退出码 0；node scripts/verify_rules.mjs → 30/30 PASS；node scripts/ui_probe.mjs → 32/32 PASS（firstPouchTop=122，console/pageErrors=0）；M4 临时功能探针 20/20 PASS：手术史编辑持久化（2019年 腹腔镜胆囊切除术、2021年 疝修补术）、爸爸禁忌卡含立普妥忌西柚/络活喜防头晕、TTS 捕获文本含禁忌且 rate≈0.85/lang=zh-CN、症状表单空名/非法体温拦截、新增头晕 7/10 37.8℃、ICE 卡与一页纸含手术输血史、一页纸含近 7 天症状、症状删除生效、390px 零横向溢出。
+
+## V3-M5 体检 PDF 解析 + PII 脱敏 + 批量 HITL ✅
+- 已完成：安装 pdfjs-dist 6.5.438；新建 src/engine/pdfReportParser.ts（浏览器本地提取 PDF 文本层；文本<40字符判扫描件→离屏 canvas 渲染前2页→压缩 JPEG Base64；redactPii 纯函数正则脱敏 18位身份证/11位手机号/姓名：xxx/住院号/体检号/门诊号/就诊号/病案号）；CaptureFlow 文件选择 accept="image/*,application/pdf"、标签「拍照 / 上传化验单或体检 PDF」，新增 pdf_preview 脱敏预览确认区（文本 PDF 显示脱敏后全文 pre、扫描件显示渲染页缩略图+隐私确认提示，原件不上传）；api/ai-proxy.ts 新增 action:"pdf_lab_extract"（批量提取全部化验行、null 不编造、lowConfidenceIndices、文本走 chatModel/页图走 vlmModel、max_tokens 4096）；aiClient 新增 pdfLabExtract；提取结果进入多行 HITL 核对屏（可编辑行、null 黄色高亮、复用 labEvaluator/trendAnalyzer 趋势预警、一键保存 labRecords）；无 key/离线显式中文报错+重试/转为手动录入兜底；ui_probe 按钮文案断言同步更新。
+- 验证记录：npm run build 退出码 0（tsc 通过，✓ built in 3.72s，PWA precache 17 entries 1526.81 KiB，pdfjs worker 独立资产）；node scripts/verify_rules.mjs → 30/30 PASS；node scripts/ui_probe.mjs → 32/32 PASS（firstPouchTop=122，console/pageErrors=0）；M5 临时功能探针 27/27 PASS：redactPii 四类 PII 脱敏、headless Edge 现场生成文本/扫描 PDF、文本 PDF 本地提取+脱敏预览不含原始身份证/手机号/姓名、扫描件渲染前2页 JPEG、无 key 503 显式中文报错+手动录入兜底保存成功、mock 批量提取 3 行 HITL（null 黄色高亮可编辑补录 55）、一键保存 labRecords 日期/医院正确、390px 各屏零横向溢出、console/pageErrors=0。
+
+## V3-M6 38/38 断言 + UI 探针扩展 + 重部署 ✅
+- 已完成：verify_rules.mjs 扩至 38 条断言（31 布洛芬 2h 冷却拦截剩余 240min；32 布洛芬 6.5h 可服；33 对乙酰氨基酚 24h 4 次锁优先于冷却；34 对乙酰氨基酚 4.5h/2 次可服；35 collectDietaryWarnings 他汀忌西柚+头孢严禁饮酒；36 快照含 surgeries/transfusions/dietaryWarnings；37 近 7 天症状含入/8 天前排除；38 redactPii 身份证/手机号/姓名全脱敏）；types.ts DeterministicSnapshot.member 与 snapshotBuilder 补 surgeries/transfusions；ui_probe.mjs 新增 13 项 V3 探针（零大字、疫苗徽章、爸爸禁忌卡+症状日记 tab、宝宝冷却卡、查药抽屉+压氏达×爸爸红卡/阿莫仙×宝宝过敏红卡、PDF accept、各屏零溢出），截图新增 09_dad_dietary/10_baby_pediatric/11_knowledge_check。
+- 验证记录：npm run build 退出码 0（✓ built，PWA precache 17 entries 1526.87 KiB）；node scripts/verify_rules.mjs → 38/38 PASS；node scripts/ui_probe.mjs → 45/45 PASS（firstPouchTop=122，consoleErrors=0，pageErrors=0，PNG 导出 716x1574）。
+- 重部署：TRAE FunctionWeb 站点「家医袋」（37owa3x8i73ezqh4frx）部署 dep_6b1ac6f078abc91c644b2bf6 终态 succeeded（43s，progress 100%，截图已刷新），线上地址 https://37owa3x8i73ezqh4frx.traesite.cn（所有人可见）。自包含包：dist 前端 + server.mjs（Node 20 内置模块，0.0.0.0:8000）+ 编译后 ai-proxy.js（含 pdf_lab_extract）。V3 全模块（M0–M6）至此完成。

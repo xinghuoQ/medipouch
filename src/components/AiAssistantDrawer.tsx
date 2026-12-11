@@ -19,8 +19,9 @@ import type { DeterministicSnapshot } from '../types';
 
 interface AiAssistantDrawerProps {
   snapshot: DeterministicSnapshot;
-  elderMode: boolean;
   onClose: () => void;
+  /** 传入后直接以问答模式自动提问（指南库「结合家人档案问 AI」入口）。 */
+  initialQuestion?: string;
 }
 
 type DrawerMode = 'explain' | 'qa';
@@ -49,10 +50,12 @@ const QUICK_CHIPS: Record<'child' | 'other', string[]> = {
 
 export default function AiAssistantDrawer({
   snapshot,
-  elderMode,
   onClose,
+  initialQuestion,
 }: AiAssistantDrawerProps) {
-  const [mode, setMode] = useState<DrawerMode>('explain');
+  const [mode, setMode] = useState<DrawerMode>(
+    initialQuestion ? 'qa' : 'explain',
+  );
   const [messages, setMessages] = useState<DrawerMessage[]>([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -67,7 +70,7 @@ export default function AiAssistantDrawer({
   const autoStartedRef = useRef(false);
   const listRef = useRef<HTMLDivElement>(null);
 
-  const bodyText = elderMode ? 'text-[17px] leading-7' : 'text-sm leading-6';
+  const bodyText = 'text-sm leading-6';
   const chips =
     QUICK_CHIPS[snapshot.member.age < 14 ? 'child' : 'other'];
 
@@ -178,11 +181,15 @@ export default function AiAssistantDrawer({
     }
   };
 
-  // 打开抽屉即自动开始模式 A 解读（仅一次）
+  // 打开抽屉即自动开始（仅一次）：有预填问题走问答模式，否则模式 A 解读
   useEffect(() => {
     if (autoStartedRef.current) return;
     autoStartedRef.current = true;
-    void startStream('explain', '请解读当前档案袋');
+    if (initialQuestion) {
+      void startStream('qa', initialQuestion);
+    } else {
+      void startStream('explain', '请解读当前档案袋');
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -393,9 +400,7 @@ export default function AiAssistantDrawer({
                   onChange={(event) => setInput(event.target.value)}
                   placeholder="输入健康问题，仅依据白名单指南回答"
                   aria-label="健康问题输入框"
-                  className={`h-11 min-w-0 flex-1 rounded-xl bg-slate-50 px-3 text-slate-800 ring-1 ring-slate-200 placeholder:text-slate-400 focus:outline-none focus:ring-teal-400 ${
-                    elderMode ? 'text-base' : 'text-sm'
-                  }`}
+                  className="h-11 min-w-0 flex-1 rounded-xl bg-slate-50 px-3 text-sm text-slate-800 ring-1 ring-slate-200 placeholder:text-slate-400 focus:outline-none focus:ring-teal-400"
                 />
                 <button
                   type="submit"

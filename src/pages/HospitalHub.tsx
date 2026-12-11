@@ -1,40 +1,25 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ChangeEvent,
-  type ReactNode,
-} from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
-  Download,
   HeartPulse,
   ImageDown,
-  KeyRound,
   LockKeyhole,
   ShieldCheck,
-  Upload,
-  X,
 } from 'lucide-react';
 import { toPng } from 'html-to-image';
 import IceCardOverlay from '../components/IceCardOverlay';
 import PinModal from '../components/PinModal';
-import {
-  exportAllPouchesBackup,
-  exportSinglePouchBackup,
-  importBackup,
-  validateBackupPassphrase,
-} from '../engine/cryptoBackup';
 import { buildDeterministicSnapshot } from '../engine/snapshotBuilder';
+import { getLabRefById, pickRange } from '../engine/labEvaluator';
 import { db } from '../db/dexieDb';
 import type {
+  Gender,
   LabRecord,
   LabStatus,
   MedicationRecord,
   MemberPouch,
+  SymptomRecord,
 } from '../types';
 
 interface HospitalHubProps {
@@ -42,13 +27,8 @@ interface HospitalHubProps {
   initialMemberId?: string;
   unlockedIds: string[];
   onUnlock: (memberId: string) => void;
-  onMembersChanged: () => void | Promise<void>;
+  onMemberChange?: (memberId: string) => void;
 }
-
-type BackupDialog =
-  | { kind: 'export'; scope: 'single' | 'all' }
-  | { kind: 'import'; fileName: string; json: string }
-  | null;
 
 const THEME_PILL: Record<MemberPouch['themeColor'], string> = {
   amber: 'bg-amber-50 text-amber-900 ring-amber-200',
@@ -97,38 +77,143 @@ function formatStamp(): string {
   return `${now.getFullYear()}-${month}-${day} ${hour}:${minute}`;
 }
 
-function downloadText(filename: string, text: string, mime: string) {
-  const blob = new Blob([text], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.click();
-  setTimeout(() => URL.revokeObjectURL(url), 2000);
+interface TrendInput {
+  canonicalId: string;
+  points: { date: string; value: number }[];
+  trendAlert: 'rising_toward_limit' | 'falling_toward_limit' | 'stable';
 }
 
-function Field({ label, children }: { label: string; children: ReactNode }) {
+/** 极简趋势 Sparkline：纯内联属性 SVG，保证 html-to-image 长图导出不丢失。 */
+function TrendSparkline({
+  trend,
+  gender,
+  age,
+}: {
+  trend: TrendInput;
+  gender: Gender;
+  age: number;
+}) {
+  const ref = getLabRefById(trend.canonicalId);
+  const range = ref ? pickRange(ref, gender, age) : undefined;
+  const rising = trend.trendAlert !== 'falling_toward_limit';
+  const limit = rising ? range?.high : range?.low;
+  const points = trend.points;
+  if (points.length < 2) return null;
+
+  const width = 252;
+  const height = 64;
+  const padX = 26;
+  const padTop = 16;
+  const padBottom = 16;
+  const values = points.map((point) => point.value);
+  const domainValues = limit != null ? [...values, limit] : values;
+  let min = Math.min(...domainValues);
+  let max = Math.max(...domainValues);
+  if (max - min < 0.001) {
+    min -= 0.5;
+    max += 0.5;
+  } else {
+    const margin = (max - min) * 0.18;
+    min -= margin;
+    max += margin;
+  }
+  const x = (index: number) =>
+    padX + (index * (width - padX * 2)) / (points.length - 1);
+  const y = (value: number) =>
+    padTop + ((max - value) * (height - padTop - padBottom)) / (max - min);
+  const linePoints = points
+    .map((point, index) => `${x(index)},${y(point.value)}`)
+    .join(' ');
+  const limitY = limit != null ? y(limit) : null;
+  const limitLabel = rising ? '参考上限' : '参考下限';
+
   return (
-    <label className="mt-3 block">
-      <span className="text-xs font-medium text-slate-500">{label}</span>
-      <div className="mt-1">{children}</div>
-    </label>
+    <svg
+      data-trend-sparkline
+      width={width}
+      height={height}
+      viewBox={`0 0 ${width} ${height}`}
+      xmlns="http://www.w3.org/2000/svg"
+      style={{ display: 'block', marginTop: 6, maxWidth: '100%' }}
+      role="img"
+      aria-label={`${ref?.standardName ?? trend.canonicalId}趋势：${values.join(' → ')}`}
+    >
+      {limitY != null && (
+        <line
+          x1={padX - 12}
+          y1={limitY}
+          x2={width - 4}
+          y2={limitY}
+          stroke="#f59e0b"
+          strokeWidth={1}
+          strokeDasharray="4 3"
+        />
+      )}
+      {limitY != null && limit != null && (
+        <text
+          x={4}
+          y={limitY - 3}
+          textAnchor="start"
+          fontSize={8.5}
+          fill="#b45309"
+        >
+          {limitLabel} {limit}
+        </text>
+      )}
+      <polyline
+        points={linePoints}
+        fill="none"
+        stroke="#d97706"
+        strokeWidth={1.8}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      {points.map((point, index) => (
+        <g key={`${point.date}-${index}`}>
+          <circle
+            cx={x(index)}
+            cy={y(point.value)}
+            r={2.6}
+            fill="#ffffff"
+            stroke="#d97706"
+            strokeWidth={1.6}
+          />
+          <text
+            x={x(index)}
+            y={y(point.value) - 6}
+            textAnchor="middle"
+            fontSize={9}
+            fontWeight={700}
+            fill="#92400e"
+          >
+            {point.value}
+          </text>
+          <text
+            x={x(index)}
+            y={height - 4}
+            textAnchor="middle"
+            fontSize={8}
+            fill="#b45309"
+          >
+            {point.date.slice(5)}
+          </text>
+        </g>
+      ))}
+    </svg>
   );
 }
-
-const inputClass =
-  'h-11 w-full rounded-xl bg-slate-50 px-3 text-sm text-slate-800 ring-1 ring-slate-200 outline-none focus:ring-2 focus:ring-teal-500';
 
 export default function HospitalHub({
   members,
   initialMemberId,
   unlockedIds,
   onUnlock,
-  onMembersChanged,
+  onMemberChange,
 }: HospitalHubProps) {
   const [selectedId, setSelectedId] = useState(initialMemberId ?? '');
   const [labs, setLabs] = useState<LabRecord[]>([]);
   const [meds, setMeds] = useState<MedicationRecord[]>([]);
+  const [symptoms, setSymptoms] = useState<SymptomRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [pinOpen, setPinOpen] = useState(false);
   const [iceOpen, setIceOpen] = useState(false);
@@ -137,26 +222,6 @@ export default function HospitalHub({
   const [pngNotice, setPngNotice] = useState('');
   const [pngError, setPngError] = useState('');
   const summaryRef = useRef<HTMLDivElement | null>(null);
-
-  const [backupDialog, setBackupDialog] = useState<BackupDialog>(null);
-  const [passphrase, setPassphrase] = useState('');
-  const [backupBusy, setBackupBusy] = useState(false);
-  const [backupError, setBackupError] = useState('');
-  const [backupNotice, setBackupNotice] = useState('');
-  const importInputRef = useRef<HTMLInputElement | null>(null);
-
-  const [byokOpen, setByokOpen] = useState(false);
-  const [hasByok, setHasByok] = useState(false);
-  const [byokForm, setByokForm] = useState({
-    apiKey: '',
-    baseUrl: '',
-    model: '',
-  });
-  const [byokBusy, setByokBusy] = useState(false);
-  const [byokFeedback, setByokFeedback] = useState<{
-    kind: 'ok' | 'error';
-    text: string;
-  } | null>(null);
 
   useEffect(() => {
     if (members.length === 0) return;
@@ -183,23 +248,31 @@ export default function HospitalHub({
     : false;
 
   useEffect(() => {
+    if (selectedId) onMemberChange?.(selectedId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedId]);
+
+  useEffect(() => {
     const memberId = member?.id;
     if (!memberId || isLocked) {
       setLabs([]);
       setMeds([]);
+      setSymptoms([]);
       setLoading(false);
       return;
     }
     let cancelled = false;
     setLoading(true);
     (async () => {
-      const [labList, medList] = await Promise.all([
+      const [labList, medList, symptomList] = await Promise.all([
         db.labRecords.where('memberId').equals(memberId).toArray(),
         db.medications.where('memberId').equals(memberId).toArray(),
+        db.symptoms.where('memberId').equals(memberId).toArray(),
       ]);
       if (cancelled) return;
       setLabs(labList);
       setMeds(medList);
+      setSymptoms(symptomList);
       setLoading(false);
     })();
     return () => {
@@ -213,8 +286,11 @@ export default function HospitalHub({
   }, [selectedId]);
 
   const snapshot = useMemo(
-    () => (member ? buildDeterministicSnapshot(member, labs, meds) : null),
-    [member, labs, meds],
+    () =>
+      member
+        ? buildDeterministicSnapshot(member, labs, meds, new Date(), symptoms)
+        : null,
+    [member, labs, meds, symptoms],
   );
 
   const regularMeds = useMemo(
@@ -253,25 +329,6 @@ export default function HospitalHub({
     [snapshot],
   );
 
-  const refreshByok = useCallback(async () => {
-    const rows = await db.appSettings.bulkGet([
-      'byokApiKey',
-      'byokBaseUrl',
-      'byokModel',
-    ]);
-    const apiKey = rows[0]?.value ?? '';
-    setHasByok(Boolean(apiKey.trim()));
-    setByokForm({
-      apiKey,
-      baseUrl: rows[1]?.value ?? '',
-      model: rows[2]?.value ?? '',
-    });
-  }, []);
-
-  useEffect(() => {
-    void refreshByok();
-  }, [refreshByok]);
-
   const handleSavePng = async () => {
     const node = summaryRef.current;
     if (!node || !member) return;
@@ -293,131 +350,6 @@ export default function HospitalHub({
       setPngError('长图生成失败，请稍后重试');
     } finally {
       setPngBusy(false);
-    }
-  };
-
-  const openExportDialog = (scope: 'single' | 'all') => {
-    setPassphrase('');
-    setBackupError('');
-    setBackupDialog({ kind: 'export', scope });
-  };
-
-  const handleImportFile = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
-    try {
-      const json = await file.text();
-      setPassphrase('');
-      setBackupError('');
-      setBackupDialog({ kind: 'import', fileName: file.name, json });
-    } catch {
-      setBackupNotice('');
-      setBackupError('无法读取该文件，请重新选择');
-    }
-  };
-
-  const runBackupDialog = async () => {
-    if (!backupDialog) return;
-    const passError = validateBackupPassphrase(passphrase);
-    if (passError) {
-      setBackupError(passError);
-      return;
-    }
-    setBackupBusy(true);
-    setBackupError('');
-    try {
-      if (backupDialog.kind === 'export') {
-        if (!member) throw new Error('未找到要备份的档案袋');
-        const json =
-          backupDialog.scope === 'single'
-            ? await exportSinglePouchBackup(member.id, passphrase)
-            : await exportAllPouchesBackup(passphrase);
-        const filename =
-          backupDialog.scope === 'single'
-            ? `家医袋备份_${member.name}_${todayIso()}.medipouch.json`
-            : `家医袋备份_全部_${todayIso()}.medipouch.json`;
-        downloadText(filename, json, 'application/json');
-        setBackupNotice(
-          backupDialog.scope === 'single'
-            ? `已加密导出「${member.name}」档案袋（${filename}）`
-            : `已加密导出全部档案袋（${filename}）`,
-        );
-      } else {
-        const result = await importBackup(backupDialog.json, passphrase);
-        setBackupNotice(
-          `导入成功：新增 ${result.added} 条记录，跳过 ${result.skipped} 条已存在（不覆盖现有数据）`,
-        );
-        await onMembersChanged();
-      }
-      setBackupDialog(null);
-      setPassphrase('');
-    } catch (error) {
-      setBackupError(
-        error instanceof Error ? error.message : '操作失败，请重试',
-      );
-    } finally {
-      setBackupBusy(false);
-    }
-  };
-
-  const openByok = async () => {
-    await refreshByok();
-    setByokFeedback(null);
-    setByokOpen(true);
-  };
-
-  const saveByok = async () => {
-    const apiKey = byokForm.apiKey.trim();
-    if (!apiKey) {
-      setByokFeedback({ kind: 'error', text: '请先填写个人 API Key' });
-      return;
-    }
-    setByokBusy(true);
-    try {
-      await db.appSettings.put({ key: 'byokApiKey', value: apiKey });
-      const baseUrl = byokForm.baseUrl.trim();
-      const model = byokForm.model.trim();
-      if (baseUrl) {
-        await db.appSettings.put({ key: 'byokBaseUrl', value: baseUrl });
-      } else {
-        await db.appSettings.delete('byokBaseUrl');
-      }
-      if (model) {
-        await db.appSettings.put({ key: 'byokModel', value: model });
-      } else {
-        await db.appSettings.delete('byokModel');
-      }
-      setHasByok(true);
-      setByokFeedback({
-        kind: 'ok',
-        text: '已保存：AI 请求将使用个人 Key，不占用公网体验额度',
-      });
-    } catch {
-      setByokFeedback({ kind: 'error', text: '保存失败，请重试' });
-    } finally {
-      setByokBusy(false);
-    }
-  };
-
-  const clearByok = async () => {
-    setByokBusy(true);
-    try {
-      await db.appSettings.bulkDelete([
-        'byokApiKey',
-        'byokBaseUrl',
-        'byokModel',
-      ]);
-      setByokForm({ apiKey: '', baseUrl: '', model: '' });
-      setHasByok(false);
-      setByokFeedback({
-        kind: 'ok',
-        text: '已清除个人 Key，将继续使用公网体验额度',
-      });
-    } catch {
-      setByokFeedback({ kind: 'error', text: '清除失败，请重试' });
-    } finally {
-      setByokBusy(false);
     }
   };
 
@@ -492,7 +424,7 @@ export default function HospitalHub({
                 「{member.name}」档案已锁定
               </p>
               <p className="mt-1 text-[11px] leading-5 text-slate-500">
-                解锁后可查看复诊一页纸、ICE 急救卡与导出加密备份
+                解锁后可查看复诊一页纸与 ICE 急救卡
               </p>
               <button
                 type="button"
@@ -700,6 +632,82 @@ export default function HospitalHub({
                       </div>
                     )}
                   </div>
+
+                  <div style={{ marginTop: 12 }} data-summary-surgery>
+                    <div
+                      style={{
+                        color: '#64748b',
+                        fontSize: 11,
+                        fontWeight: 700,
+                        letterSpacing: 1,
+                      }}
+                    >
+                      手术史 / 输血史（术前重要）
+                    </div>
+                    <div
+                      style={{
+                        color: '#334155',
+                        fontSize: 12,
+                        lineHeight: 1.7,
+                        marginTop: 4,
+                      }}
+                    >
+                      <div>
+                        手术史：
+                        {member.surgeries?.length
+                          ? member.surgeries.join('；')
+                          : '未记录'}
+                      </div>
+                      <div>
+                        输血史：
+                        {member.transfusions?.length
+                          ? member.transfusions.join('；')
+                          : '未记录'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {(snapshot?.recentSymptoms.length ?? 0) > 0 && (
+                    <div style={{ marginTop: 12 }} data-summary-symptoms>
+                      <div
+                        style={{
+                          color: '#64748b',
+                          fontSize: 11,
+                          fontWeight: 700,
+                          letterSpacing: 1,
+                        }}
+                      >
+                        近 7 天症状日记
+                      </div>
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 4,
+                          marginTop: 6,
+                        }}
+                      >
+                        {snapshot?.recentSymptoms.slice(0, 5).map((symptom) => (
+                          <div
+                            key={symptom.recordedAt + symptom.symptomName}
+                            style={{
+                              color: '#334155',
+                              fontSize: 12,
+                              lineHeight: 1.6,
+                            }}
+                          >
+                            {symptom.recordedAt.slice(5, 10)}{' '}
+                            {symptom.symptomName}（程度 {symptom.severity}/10
+                            {symptom.temperature != null
+                              ? `，${symptom.temperature}℃`
+                              : ''}
+                            ）
+                            {symptom.trigger ? ` · 诱因：${symptom.trigger}` : ''}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   <div style={{ marginTop: 12 }}>
                     <div
@@ -912,6 +920,11 @@ export default function HospitalHub({
                             }}
                           >
                             {trend.summary}
+                            <TrendSparkline
+                              trend={trend}
+                              gender={member.gender}
+                              age={age}
+                            />
                           </div>
                         ))}
                       </div>
@@ -934,96 +947,6 @@ export default function HospitalHub({
               )}
             </section>
           ) : null}
-
-          <section className="mt-4 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200/70">
-            <h2 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
-              <ShieldCheck size={16} className="text-teal-600" />
-              加密备份与迁移
-            </h2>
-            <p className="mt-1 text-[11px] leading-5 text-slate-500">
-              PBKDF2 + AES-GCM 本地加密；密码 4–8 位，忘记密码将无法恢复。
-            </p>
-            <div className="mt-3 grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => openExportDialog('single')}
-                disabled={!member || isLocked}
-                data-backup-single
-                className="flex h-11 items-center justify-center gap-1.5 rounded-xl bg-slate-100 text-xs font-medium text-slate-700 ring-1 ring-slate-200 active:bg-slate-200 disabled:opacity-50"
-              >
-                <Download size={15} />
-                导出本袋
-              </button>
-              <button
-                type="button"
-                onClick={() => openExportDialog('all')}
-                disabled={isLocked || members.length === 0}
-                data-backup-all
-                className="flex h-11 items-center justify-center gap-1.5 rounded-xl bg-slate-100 text-xs font-medium text-slate-700 ring-1 ring-slate-200 active:bg-slate-200 disabled:opacity-50"
-              >
-                <Download size={15} />
-                导出全部
-              </button>
-            </div>
-            <button
-              type="button"
-              onClick={() => importInputRef.current?.click()}
-              data-backup-import
-              className="mt-2 flex h-11 w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-teal-300 bg-teal-50/60 text-xs font-medium text-teal-700 active:bg-teal-100"
-            >
-              <Upload size={15} />
-              导入 .medipouch.json 备份
-            </button>
-            <input
-              ref={importInputRef}
-              type="file"
-              accept=".json,application/json"
-              data-backup-file-input
-              className="hidden"
-              onChange={(event) => void handleImportFile(event)}
-            />
-            {isLocked && (
-              <p className="mt-2 text-[11px] text-amber-600">
-                当前档案袋已锁定，解锁后才可导出备份（导入不受限制）
-              </p>
-            )}
-            {backupNotice && (
-              <p className="mt-2 flex items-start gap-1 text-[11px] leading-5 text-emerald-600">
-                <CheckCircle2 size={13} className="mt-0.5 shrink-0" />
-                {backupNotice}
-              </p>
-            )}
-            {backupError && (
-              <p className="mt-2 flex items-start gap-1 text-[11px] leading-5 text-red-600">
-                <AlertTriangle size={13} className="mt-0.5 shrink-0" />
-                {backupError}
-              </p>
-            )}
-          </section>
-
-          <section className="mt-4 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200/70">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h2 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
-                  <KeyRound size={16} className="text-teal-600" />
-                  个人 API Key（BYOK）
-                </h2>
-                <p className="mt-1 text-[11px] leading-5 text-slate-500">
-                  {hasByok
-                    ? '已配置：AI 请求直连你的模型服务，不占公网额度'
-                    : '未配置：使用公网体验额度（每日限额）'}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => void openByok()}
-                data-byok-open
-                className="h-11 shrink-0 rounded-xl bg-slate-100 px-3.5 text-xs font-medium text-slate-700 ring-1 ring-slate-200 active:bg-slate-200"
-              >
-                设置
-              </button>
-            </div>
-          </section>
         </>
       )}
 
@@ -1047,189 +970,6 @@ export default function HospitalHub({
             setPinOpen(false);
           }}
         />
-      )}
-
-      {backupDialog && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/45 p-4 pb-[calc(env(safe-area-inset-bottom)+1rem)] backdrop-blur-sm sm:items-center"
-          role="dialog"
-          aria-modal="true"
-          aria-label={
-            backupDialog.kind === 'export' ? '加密导出备份' : '解密导入备份'
-          }
-        >
-          <div className="relative w-full max-w-sm rounded-3xl bg-white p-5 shadow-2xl">
-            <button
-              type="button"
-              onClick={() => setBackupDialog(null)}
-              aria-label="关闭备份弹层"
-              className="absolute right-1.5 top-1.5 flex h-11 w-11 items-center justify-center rounded-xl text-slate-400 active:bg-slate-100"
-            >
-              <X size={18} />
-            </button>
-            <h2 className="pr-10 text-base font-semibold text-slate-900">
-              {backupDialog.kind === 'export'
-                ? backupDialog.scope === 'single'
-                  ? '加密导出当前档案袋'
-                  : '加密导出全部档案袋'
-                : '解密导入备份'}
-            </h2>
-            <p className="mt-1 break-all text-[11px] leading-5 text-slate-500">
-              {backupDialog.kind === 'export'
-                ? 'AES-GCM 加密后保存为 .medipouch.json，仅能在输入同一密码时恢复。'
-                : `文件：${backupDialog.fileName}`}
-            </p>
-            <Field label="备份密码（4–8 位）">
-              <input
-                type="password"
-                value={passphrase}
-                maxLength={8}
-                autoFocus
-                aria-label="备份密码"
-                onChange={(event) => {
-                  setPassphrase(event.target.value);
-                  setBackupError('');
-                }}
-                placeholder="请输入 4–8 位密码"
-                className={inputClass}
-              />
-            </Field>
-            {backupError && (
-              <p className="mt-2 flex items-start gap-1 text-[11px] leading-5 text-red-600">
-                <AlertTriangle size={13} className="mt-0.5 shrink-0" />
-                {backupError}
-              </p>
-            )}
-            <button
-              type="button"
-              onClick={() => void runBackupDialog()}
-              disabled={backupBusy}
-              data-backup-submit
-              className="mt-4 flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-teal-600 text-sm font-semibold text-white active:bg-teal-700 disabled:opacity-60"
-            >
-              {backupBusy
-                ? '处理中…'
-                : backupDialog.kind === 'export'
-                  ? '加密并导出'
-                  : '解密并导入'}
-            </button>
-            {backupDialog.kind === 'import' && (
-              <p className="mt-2 text-center text-[10px] leading-4 text-slate-400">
-                导入为非破坏合并：仅新增本机不存在的记录，不覆盖现有数据
-              </p>
-            )}
-          </div>
-        </div>
-      )}
-
-      {byokOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/45 p-4 pb-[calc(env(safe-area-inset-bottom)+1rem)] backdrop-blur-sm sm:items-center"
-          role="dialog"
-          aria-modal="true"
-          aria-label="个人 API Key 设置"
-        >
-          <div className="relative max-h-[86dvh] w-full max-w-sm overflow-y-auto rounded-3xl bg-white p-5 shadow-2xl">
-            <button
-              type="button"
-              onClick={() => setByokOpen(false)}
-              aria-label="关闭 API Key 设置"
-              className="absolute right-1.5 top-1.5 flex h-11 w-11 items-center justify-center rounded-xl text-slate-400 active:bg-slate-100"
-            >
-              <X size={18} />
-            </button>
-            <h2 className="pr-10 text-base font-semibold text-slate-900">
-              个人 API Key 设置
-            </h2>
-            <p className="mt-1 text-[11px] leading-5 text-slate-500">
-              仅保存在本机 IndexedDB，经同源代理转发到你的模型服务，不写入任何服务器存储。
-            </p>
-            <Field label="API Key（必填）">
-              <input
-                type="password"
-                value={byokForm.apiKey}
-                aria-label="API Key"
-                onChange={(event) => {
-                  setByokForm((prev) => ({
-                    ...prev,
-                    apiKey: event.target.value,
-                  }));
-                  setByokFeedback(null);
-                }}
-                placeholder="sk-…（DashScope 千问 / 火山 Ark）"
-                className={inputClass}
-              />
-            </Field>
-            <Field label="Base URL（可选，OpenAI 兼容）">
-              <input
-                type="url"
-                value={byokForm.baseUrl}
-                aria-label="Base URL"
-                onChange={(event) => {
-                  setByokForm((prev) => ({
-                    ...prev,
-                    baseUrl: event.target.value,
-                  }));
-                  setByokFeedback(null);
-                }}
-                placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1"
-                className={inputClass}
-              />
-            </Field>
-            <Field label="模型名（可选）">
-              <input
-                type="text"
-                value={byokForm.model}
-                aria-label="模型名"
-                onChange={(event) => {
-                  setByokForm((prev) => ({
-                    ...prev,
-                    model: event.target.value,
-                  }));
-                  setByokFeedback(null);
-                }}
-                placeholder="qwen-vl-max"
-                className={inputClass}
-              />
-            </Field>
-            {byokFeedback && (
-              <p
-                className={`mt-2 flex items-start gap-1 text-[11px] leading-5 ${
-                  byokFeedback.kind === 'ok'
-                    ? 'text-emerald-600'
-                    : 'text-red-600'
-                }`}
-              >
-                {byokFeedback.kind === 'ok' ? (
-                  <CheckCircle2 size={13} className="mt-0.5 shrink-0" />
-                ) : (
-                  <AlertTriangle size={13} className="mt-0.5 shrink-0" />
-                )}
-                {byokFeedback.text}
-              </p>
-            )}
-            <div className="mt-4 grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => void saveByok()}
-                disabled={byokBusy}
-                data-byok-save
-                className="flex h-12 items-center justify-center rounded-2xl bg-teal-600 text-sm font-semibold text-white active:bg-teal-700 disabled:opacity-60"
-              >
-                {byokBusy ? '保存中…' : '保存'}
-              </button>
-              <button
-                type="button"
-                onClick={() => void clearByok()}
-                disabled={byokBusy}
-                data-byok-clear
-                className="flex h-12 items-center justify-center rounded-2xl bg-slate-100 text-sm font-semibold text-slate-700 ring-1 ring-slate-200 active:bg-slate-200 disabled:opacity-60"
-              >
-                清除
-              </button>
-            </div>
-          </div>
-        </div>
       )}
     </main>
   );

@@ -6,6 +6,7 @@ import {
   type ReactNode,
 } from 'react';
 import {
+  BookOpen,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -45,18 +46,24 @@ import {
   buildDeterministicSnapshot,
   computeMedStats,
 } from '../engine/snapshotBuilder';
+import { collectDietaryWarnings } from '../engine/cdssChecker';
 import AiAssistantDrawer from '../components/AiAssistantDrawer';
+import KnowledgeLookupModal from '../components/KnowledgeLookupModal';
+import {
+  PediatricGrowthCard,
+  PediatricPanel,
+} from '../components/PediatricPanel';
 import type {
   LabRecord,
   LabStatus,
   MedicationRecord,
   MemberPouch,
+  SymptomRecord,
   VisitRecord,
 } from '../types';
 
 interface PouchDetailProps {
   member: MemberPouch;
-  elderMode: boolean;
   onBack: () => void;
   onOpenIce: () => void;
 }
@@ -512,9 +519,182 @@ function VisitEditorModal({
   );
 }
 
+function SymptomEditorModal({
+  memberId,
+  onClose,
+  onSaved,
+}: {
+  memberId: string;
+  onClose: () => void;
+  onSaved: () => void | Promise<void>;
+}) {
+  const [symptomName, setSymptomName] = useState('');
+  const [severity, setSeverity] = useState(5);
+  const [temperature, setTemperature] = useState('');
+  const [trigger, setTrigger] = useState('');
+  const [note, setNote] = useState('');
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const handleSave = async () => {
+    const name = symptomName.trim();
+    if (!name) {
+      setError('请填写症状名称');
+      return;
+    }
+    let temp: number | undefined;
+    if (temperature.trim()) {
+      temp = Number(temperature);
+      if (!Number.isFinite(temp) || temp < 30 || temp > 45) {
+        setError('体温请填写 30 – 45 之间的数字（℃）');
+        return;
+      }
+    }
+    setSaving(true);
+    try {
+      const record: SymptomRecord = {
+        id: `sym_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+        memberId,
+        recordedAt: new Date().toISOString(),
+        symptomName: name,
+        severity,
+        temperature: temp,
+        trigger: trigger.trim() || undefined,
+        note: note.trim() || undefined,
+      };
+      await db.symptoms.put(record);
+      await onSaved();
+      onClose();
+    } catch {
+      setError('保存失败，请重试');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/45 backdrop-blur-sm sm:items-center"
+      role="dialog"
+      aria-modal="true"
+      aria-label="记一条症状"
+      data-symptom-form
+    >
+      <div className="max-h-[88dvh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-4 pb-[calc(env(safe-area-inset-bottom)+1rem)] shadow-2xl sm:rounded-3xl">
+        <div className="flex items-center justify-between">
+          <h2 className="text-base font-semibold text-slate-900">记一条症状</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭"
+            className="flex h-11 w-11 items-center justify-center rounded-xl text-slate-400 active:bg-slate-100"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="mt-2 space-y-3">
+          <Field label="症状名称 *">
+            <input
+              value={symptomName}
+              onChange={(event) => {
+                setSymptomName(event.target.value);
+                setError('');
+              }}
+              placeholder="如：头晕、发热、咳嗽"
+              data-symptom-name
+              className={inputClass}
+            />
+          </Field>
+
+          <div role="group" aria-label="严重程度">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-slate-500">
+                严重程度（1 轻微 – 10 严重）
+              </span>
+              <span className="text-sm font-bold tabular-nums text-teal-700">
+                {severity}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={1}
+              max={10}
+              step={1}
+              value={severity}
+              onChange={(event) => setSeverity(Number(event.target.value))}
+              aria-label="严重程度滑块"
+              data-symptom-severity
+              className="mt-1 h-11 w-full accent-teal-600"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="体温 ℃（选填）">
+              <input
+                value={temperature}
+                onChange={(event) => {
+                  setTemperature(event.target.value);
+                  setError('');
+                }}
+                inputMode="decimal"
+                placeholder="如：38.5"
+                data-symptom-temp
+                className={inputClass}
+              />
+            </Field>
+            <Field label="诱因（选填）">
+              <input
+                value={trigger}
+                onChange={(event) => setTrigger(event.target.value)}
+                placeholder="如：受凉、劳累"
+                className={inputClass}
+              />
+            </Field>
+          </div>
+
+          <Field label="备注（选填）">
+            <textarea
+              value={note}
+              onChange={(event) => setNote(event.target.value)}
+              rows={2}
+              placeholder="补充描述，如持续时间、伴随症状"
+              className={textareaClass}
+            />
+          </Field>
+
+          {error && (
+            <p role="alert" className="text-xs text-red-600">
+              {error}
+            </p>
+          )}
+        </div>
+
+        <div className="mt-4 flex gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-12 flex-1 rounded-2xl bg-slate-100 text-sm font-medium text-slate-600 active:bg-slate-200"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleSave()}
+            disabled={saving}
+            data-symptom-save
+            className="h-12 flex-[1.4] rounded-2xl bg-teal-600 text-sm font-semibold text-white shadow-sm shadow-teal-600/25 active:bg-teal-700 disabled:opacity-60"
+          >
+            {saving ? '保存中…' : '保存'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function PouchDetail({
   member,
-  elderMode,
   onBack,
   onOpenIce,
 }: PouchDetailProps) {
@@ -532,17 +712,26 @@ export default function PouchDetail({
   const [speakingKey, setSpeakingKey] = useState<'labs' | 'meds' | null>(null);
   const [speechNotice, setSpeechNotice] = useState('');
   const [aiOpen, setAiOpen] = useState(false);
+  const [knowledgeOpen, setKnowledgeOpen] = useState(false);
+  const [symptoms, setSymptoms] = useState<SymptomRecord[]>([]);
+  const [timelineView, setTimelineView] = useState<'visits' | 'symptoms'>(
+    'visits',
+  );
+  const [symptomEditorOpen, setSymptomEditorOpen] = useState(false);
 
   const age = new Date().getFullYear() - member.birthYear;
+  const isPediatric = age < 14;
 
   const load = useCallback(async () => {
-    const [visitList, labList, medList] = await Promise.all([
+    const [visitList, labList, medList, symptomList] = await Promise.all([
       db.visits.where('memberId').equals(member.id).toArray(),
       db.labRecords.where('memberId').equals(member.id).toArray(),
       db.medications.where('memberId').equals(member.id).toArray(),
+      db.symptoms.where('memberId').equals(member.id).toArray(),
     ]);
     visitList.sort((a, b) => b.visitDate.localeCompare(a.visitDate));
     labList.sort((a, b) => b.testDate.localeCompare(a.testDate));
+    symptomList.sort((a, b) => b.recordedAt.localeCompare(a.recordedAt));
     medList.sort(
       (a, b) =>
         Number(b.scheduleType === 'regular') -
@@ -551,6 +740,7 @@ export default function PouchDetail({
     setVisits(visitList);
     setLabs(labList);
     setMeds(medList);
+    setSymptoms(symptomList);
     setLoading(false);
   }, [member.id]);
 
@@ -595,9 +785,14 @@ export default function PouchDetail({
   const medStats = useMemo(() => computeMedStats(meds), [meds]);
 
   const aiSnapshot = useMemo(
-    () => (aiOpen ? buildDeterministicSnapshot(member, labs, meds) : null),
-    [aiOpen, member, labs, meds],
+    () =>
+      aiOpen
+        ? buildDeterministicSnapshot(member, labs, meds, new Date(), symptoms)
+        : null,
+    [aiOpen, member, labs, meds, symptoms],
   );
+
+  const dietaryWarnings = useMemo(() => collectDietaryWarnings(meds), [meds]);
 
   const labById = useMemo(
     () => new Map(labs.map((lab) => [lab.id, lab])),
@@ -668,6 +863,11 @@ export default function PouchDetail({
     );
   };
 
+  const handleDeleteSymptom = async (id: string) => {
+    await db.symptoms.delete(id);
+    setSymptoms((prev) => prev.filter((item) => item.id !== id));
+  };
+
   const handleDeleteVisit = async () => {
     if (!deleteTarget) return;
     // 附件 base64 存于就诊记录内，删除记录即级联删除附件
@@ -704,6 +904,12 @@ export default function PouchDetail({
     medStats.pendingToday > 0
       ? `还有 ${medStats.pendingToday} 个时段待服用。`
       : '今天的用药已完成。'
+  }${
+    dietaryWarnings.length > 0
+      ? `请注意服药饮食与行为禁忌：${dietaryWarnings
+          .map((item) => `${item.drugName}，${item.warning}`)
+          .join('；')}。`
+      : ''
   }`;
 
   const labsSpeechText =
@@ -722,8 +928,8 @@ export default function PouchDetail({
           latestAbnormal.date ? `，${latestAbnormal.date}` : ''
         }，未发现超出参考范围的指标。`;
 
-  const subText = elderMode ? 'text-base text-slate-700' : 'text-[11px] text-slate-400';
-  const sectionTitle = elderMode ? 'text-lg text-slate-900' : 'text-sm text-slate-700';
+  const subText = 'text-[11px] text-slate-400';
+  const sectionTitle = 'text-sm text-slate-700';
 
   const renderSpeakButton = (key: 'labs' | 'meds', text: string) => (
     <button
@@ -742,11 +948,7 @@ export default function PouchDetail({
   );
 
   return (
-    <main
-      className={`mx-auto min-h-dvh w-full max-w-[430px] px-4 pb-28 pt-1 ${
-        elderMode ? 'text-[18px] leading-7 text-slate-900' : ''
-      }`}
-    >
+    <main className="mx-auto min-h-dvh w-full max-w-[430px] px-4 pb-28 pt-1">
       <header className="sticky top-0 z-20 -mx-4 border-b border-slate-200/70 bg-slate-50/95 px-4 pb-2 pt-1 backdrop-blur">
         <div className="flex h-11 items-center gap-1">
           <button
@@ -757,16 +959,22 @@ export default function PouchDetail({
           >
             <ChevronLeft size={22} />
           </button>
-          <h1
-            className={`min-w-0 flex-1 truncate font-bold text-slate-900 ${
-              elderMode ? 'text-xl' : 'text-lg'
-            }`}
-          >
+          <h1 className="min-w-0 flex-1 truncate text-lg font-bold text-slate-900">
             {member.name}
             <span className="ml-1.5 text-xs font-normal text-slate-400">
               {member.relation}
             </span>
           </h1>
+          <button
+            type="button"
+            onClick={() => setKnowledgeOpen(true)}
+            aria-label="查药/指南"
+            title="查药/指南"
+            data-knowledge-open
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white text-teal-700 ring-1 ring-teal-200 active:bg-teal-50"
+          >
+            <BookOpen size={17} />
+          </button>
           <button
             type="button"
             onClick={() => setAiOpen(true)}
@@ -785,11 +993,7 @@ export default function PouchDetail({
           </button>
         </div>
 
-        <div
-          className={`mt-0.5 flex flex-wrap items-center gap-1.5 ${
-            elderMode ? 'text-base text-slate-700' : 'text-[11px] text-slate-500'
-          }`}
-        >
+        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
           <span>{member.gender === 'male' ? '男' : '女'} · {age} 岁</span>
           {member.bloodType && (
             <span className="rounded-full bg-white px-2 py-0.5 ring-1 ring-slate-200">
@@ -836,8 +1040,15 @@ export default function PouchDetail({
       {aiOpen && aiSnapshot && (
         <AiAssistantDrawer
           snapshot={aiSnapshot}
-          elderMode={elderMode}
           onClose={() => setAiOpen(false)}
+        />
+      )}
+
+      {knowledgeOpen && (
+        <KnowledgeLookupModal
+          members={[member]}
+          defaultMemberId={member.id}
+          onClose={() => setKnowledgeOpen(false)}
         />
       )}
 
@@ -845,7 +1056,35 @@ export default function PouchDetail({
         <p className="mt-8 text-center text-sm text-slate-400">正在读取本地档案…</p>
       ) : tab === 'timeline' ? (
         <section className="mt-3">
-          <div className="flex items-center justify-between">
+          <div
+            className="grid grid-cols-2 gap-1 rounded-xl bg-white p-1 ring-1 ring-slate-200/80"
+            data-timeline-switch
+          >
+            {(
+              [
+                { key: 'visits', label: '就诊记录' },
+                { key: 'symptoms', label: '症状日记' },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => setTimelineView(item.key)}
+                aria-pressed={timelineView === item.key}
+                className={`h-11 rounded-lg text-xs font-medium transition-colors ${
+                  timelineView === item.key
+                    ? 'bg-teal-600 text-white shadow-sm'
+                    : 'text-slate-500 active:bg-slate-100'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          {timelineView === 'visits' ? (
+            <>
+          <div className="mt-2 flex items-center justify-between">
             <div>
               <h2 className={`font-semibold ${sectionTitle}`}>就诊记录</h2>
               <p className={subText}>按就诊日期倒序展示 SOAP 记录</p>
@@ -885,11 +1124,7 @@ export default function PouchDetail({
                     <article className="rounded-2xl bg-white p-3.5 shadow-sm ring-1 ring-slate-200/70">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <p
-                            className={`font-semibold text-slate-900 ${
-                              elderMode ? 'text-[18px]' : 'text-sm'
-                            }`}
-                          >
+                          <p className="text-sm font-semibold text-slate-900">
                             {visit.visitDate}
                             <span className="ml-1.5 text-xs font-normal text-teal-700">
                               {visit.department || '就诊'}
@@ -935,11 +1170,7 @@ export default function PouchDetail({
                                 soap.label === '诊断'
                                   ? 'font-medium text-slate-900'
                                   : 'text-slate-700'
-                              } ${
-                                elderMode
-                                  ? 'text-[18px] leading-7'
-                                  : 'text-sm leading-6'
-                              }`}
+                              } text-sm leading-6`}
                             >
                               {soap.value}
                             </p>
@@ -995,6 +1226,90 @@ export default function PouchDetail({
               })}
             </ul>
           )}
+            </>
+          ) : (
+            <>
+              <div className="mt-2 flex items-center justify-between">
+                <div>
+                  <h2 className={`font-semibold ${sectionTitle}`}>症状日记</h2>
+                  <p className={subText}>按记录时间倒序，近 7 天进入复诊一页纸</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSymptomEditorOpen(true)}
+                  data-symptom-add
+                  className="flex h-11 items-center gap-1 rounded-xl bg-teal-600 px-3 text-xs font-medium text-white active:bg-teal-700"
+                >
+                  <Plus size={15} />
+                  记一条
+                </button>
+              </div>
+
+              {symptoms.length === 0 ? (
+                <div className="mt-3 rounded-2xl bg-white p-6 text-center shadow-sm ring-1 ring-slate-200/70">
+                  <p className="text-sm text-slate-500">还没有症状记录</p>
+                  <button
+                    type="button"
+                    onClick={() => setSymptomEditorOpen(true)}
+                    className="mt-3 h-11 rounded-xl bg-teal-600 px-4 text-sm font-medium text-white"
+                  >
+                    记第一条症状
+                  </button>
+                </div>
+              ) : (
+                <ul className="mt-2 space-y-2">
+                  {symptoms.map((symptom) => (
+                    <li
+                      key={symptom.id}
+                      data-symptom-item
+                      className="rounded-2xl bg-white p-3.5 shadow-sm ring-1 ring-slate-200/70"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-slate-900">
+                            {symptom.symptomName}
+                            <span className="ml-1.5 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-amber-100">
+                              程度 {symptom.severity}/10
+                            </span>
+                            {symptom.temperature != null && (
+                              <span className="ml-1.5 rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-medium text-red-600 ring-1 ring-red-100">
+                                {symptom.temperature}℃
+                              </span>
+                            )}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-slate-400">
+                            {new Date(symptom.recordedAt).toLocaleString(
+                              'zh-CN',
+                              {
+                                month: '2-digit',
+                                day: '2-digit',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              },
+                            )}
+                            {symptom.trigger ? ` · 诱因：${symptom.trigger}` : ''}
+                          </p>
+                          {symptom.note && (
+                            <p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-slate-600">
+                              {symptom.note}
+                            </p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteSymptom(symptom.id)}
+                          aria-label="删除症状记录"
+                          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-400 active:bg-red-50"
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
         </section>
       ) : tab === 'labs' ? (
         <section className="mt-3">
@@ -1003,13 +1318,15 @@ export default function PouchDetail({
               <h2 className={`font-semibold ${sectionTitle}`}>体检与指标</h2>
               <p className={subText}>点击指标查看纵贯趋势</p>
             </div>
-            {elderMode && renderSpeakButton('labs', labsSpeechText)}
+            {renderSpeakButton('labs', labsSpeechText)}
           </div>
           {speechNotice && (
             <p className="mt-2 text-xs text-amber-600" role="status">
               {speechNotice}
             </p>
           )}
+
+          {isPediatric && <PediatricGrowthCard member={member} />}
 
           {labGroups.length === 0 ? (
             <div className="mt-3 rounded-2xl bg-white p-6 text-center shadow-sm ring-1 ring-slate-200/70">
@@ -1024,11 +1341,7 @@ export default function PouchDetail({
                 >
                   <header className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <p
-                        className={`font-semibold text-slate-900 ${
-                          elderMode ? 'text-[18px]' : 'text-sm'
-                        }`}
-                      >
+                      <p className="text-sm font-semibold text-slate-900">
                         {group.testDate}
                       </p>
                       <p className="truncate text-[11px] text-slate-400">
@@ -1046,13 +1359,7 @@ export default function PouchDetail({
                       const content = (
                         <div className="flex min-h-11 w-full items-center justify-between gap-2 py-1.5 text-left">
                           <div className="min-w-0">
-                            <p
-                              className={`truncate ${
-                                elderMode
-                                  ? 'text-[18px] text-slate-900'
-                                  : 'text-sm text-slate-700'
-                              }`}
-                            >
+                            <p className="truncate text-sm text-slate-700">
                               {item.standardName}
                             </p>
                             {item.refRangeText && (
@@ -1062,11 +1369,7 @@ export default function PouchDetail({
                             )}
                           </div>
                           <div className="flex shrink-0 items-center gap-1.5">
-                            <span
-                              className={`font-semibold tabular-nums text-slate-900 ${
-                                elderMode ? 'text-[18px]' : 'text-sm'
-                              }`}
-                            >
+                            <span className="text-sm font-semibold tabular-nums text-slate-900">
                               {item.value ?? '待核对'}
                             </span>
                             <span className="text-[10px] text-slate-400">
@@ -1116,7 +1419,7 @@ export default function PouchDetail({
               <h2 className={`font-semibold ${sectionTitle}`}>在吃什么药</h2>
               <p className={subText}>定时用药按日打卡，PRN 按需记录</p>
             </div>
-            {elderMode && renderSpeakButton('meds', medsSpeechText)}
+            {renderSpeakButton('meds', medsSpeechText)}
           </div>
           {speechNotice && (
             <p className="mt-2 text-xs text-amber-600" role="status">
@@ -1124,23 +1427,38 @@ export default function PouchDetail({
             </p>
           )}
 
+          {isPediatric && <PediatricPanel member={member} />}
+
+          {age >= 60 && dietaryWarnings.length > 0 && (
+            <div
+              data-senior-dietary
+              className="mt-2 rounded-2xl bg-amber-50 p-4 ring-1 ring-amber-200"
+            >
+              <h3 className="text-sm font-bold text-amber-800">
+                ⚠️ 长辈服药饮食与行为禁忌
+              </h3>
+              <ul className="mt-1.5 space-y-1 text-xs leading-5 text-amber-800">
+                {dietaryWarnings.map((item) => (
+                  <li key={`${item.drugName}-${item.warning}`}>
+                    · {item.drugName}：{item.warning}
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-1.5 text-[10px] text-amber-600">
+                来自药品说明书规则库，具体请遵医嘱
+              </p>
+            </div>
+          )}
+
           <div className="mt-2 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200/70">
             <div className="flex items-center justify-between">
               <div>
-                <h3
-                  className={`font-semibold text-slate-900 ${
-                    elderMode ? 'text-lg' : 'text-base'
-                  }`}
-                >
+                <h3 className="text-base font-semibold text-slate-900">
                   近 7 天服药率
                 </h3>
                 <p className={subText}>每日定时用药时段统计，PRN 不计入</p>
               </div>
-              <span
-                className={`font-bold text-teal-700 ${
-                  elderMode ? 'text-2xl' : 'text-xl'
-                }`}
-              >
+              <span className="text-xl font-bold text-teal-700">
                 {medStats.adherence != null ? `${medStats.adherence}%` : '—'}
               </span>
             </div>
@@ -1150,11 +1468,7 @@ export default function PouchDetail({
                 style={{ width: `${medStats.adherence ?? 0}%` }}
               />
             </div>
-            <div
-              className={`mt-2 flex items-center justify-between ${
-                elderMode ? 'text-base text-slate-700' : 'text-[11px] text-slate-400'
-              }`}
-            >
+            <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
               <span>今日已打卡 {medStats.takenToday} 个时段</span>
               <span>
                 {medStats.pendingToday > 0
@@ -1182,11 +1496,7 @@ export default function PouchDetail({
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <p
-                            className={`truncate font-semibold text-slate-900 ${
-                              elderMode ? 'text-[18px]' : 'text-sm'
-                            }`}
-                          >
+                          <p className="truncate text-sm font-semibold text-slate-900">
                             {med.brandName}
                           </p>
                           <p className="truncate text-[11px] text-slate-400">
@@ -1248,11 +1558,7 @@ export default function PouchDetail({
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <p
-                          className={`truncate font-semibold text-slate-900 ${
-                            elderMode ? 'text-[18px]' : 'text-sm'
-                          }`}
-                        >
+                        <p className="truncate text-sm font-semibold text-slate-900">
                           {med.brandName}
                         </p>
                         <p className="truncate text-[11px] text-slate-400">
@@ -1280,6 +1586,14 @@ export default function PouchDetail({
       <p className="mt-6 text-center text-[11px] text-slate-400">
         仅作健康信息整理与科普，不构成临床诊断或处方建议
       </p>
+
+      {symptomEditorOpen && (
+        <SymptomEditorModal
+          memberId={member.id}
+          onClose={() => setSymptomEditorOpen(false)}
+          onSaved={load}
+        />
+      )}
 
       {visitEditor && (
         <VisitEditorModal

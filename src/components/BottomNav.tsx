@@ -9,7 +9,7 @@ interface BottomNavProps {
 
 export default function BottomNav({ active, onNavigate }: BottomNavProps) {
   return (
-    <div className="fixed inset-x-0 bottom-0 z-30 mx-auto w-full max-w-[430px] border-t border-slate-200/80 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:border-x md:shadow-[0_-8px_30px_rgba(15,23,42,0.12)]">
+    <div className="fixed inset-x-0 bottom-0 z-30 mx-auto w-full max-w-[430px] border-t border-slate-200/80 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:border-x md:shadow-[0_-8px_30px_rgba(15,23,42,0.12)] lg:absolute lg:max-w-none lg:border-x-0 lg:shadow-none">
       <nav
         aria-label="主导航"
         className="mx-auto flex h-16 max-w-[430px] items-stretch justify-around px-3"

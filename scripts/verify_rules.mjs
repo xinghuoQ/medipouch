@@ -1,6 +1,6 @@
 /**
- * M4 验收脚本：30 条临床边界断言，直接加载 src/engine/*.ts（Node >= 23.6 原生类型剥离）。
- * 运行：node scripts/verify_rules.mjs   DoD：退出码 0 且打印 30/30 PASS
+ * V3-M6 验收脚本：38 条临床边界断言，直接加载 src/engine/*.ts（Node >= 23.6 原生类型剥离）。
+ * 运行：node scripts/verify_rules.mjs   DoD：退出码 0 且打印 38/38 PASS
  */
 import { registerHooks } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -37,14 +37,18 @@ const { evaluateLabItem, resolveLabRef } = await import(
 const { collectSeries, analyzeTrend } = await import(
   '../src/engine/trendAnalyzer.ts'
 );
-const { checkMedicationSafety, checkActiveMedications } = await import(
+const { checkMedicationSafety, checkActiveMedications, collectDietaryWarnings } = await import(
   '../src/engine/cdssChecker.ts'
 );
+const { evaluateAntipyreticGuard } = await import(
+  '../src/engine/pediatricGuard.ts'
+);
+const { redactPii } = await import('../src/engine/pdfReportParser.ts');
 const { buildDeterministicSnapshot, computeMedStats } = await import(
   '../src/engine/snapshotBuilder.ts'
 );
 
-const TOTAL = 30;
+const TOTAL = 38;
 let passed = 0;
 let failed = 0;
 function check(no, name, cond, detail = '') {
@@ -86,6 +90,7 @@ check(10, '别名大小写/空白容错：" glu " → GLU', resolveLabRef({ rawN
 const dad = {
   id: 'm_dad', name: '爸爸', relation: '父亲', gender: 'male', birthYear: 1964,
   themeColor: 'amber', allergies: [], chronicConditions: ['高血压', '2型糖尿病'], isDemo: true,
+  surgeries: ['2019年 腹腔镜胆囊切除术'], transfusions: ['无输血史'],
 };
 const dadLabs = [
   { id: 'l1', memberId: 'm_dad', testDate: '2026-01-15', hospital: '市第一人民医院', title: '生化检查', items: [{ rawName: '空腹血糖', value: 5.6, unit: 'mmol/L' }] },
@@ -198,6 +203,63 @@ check(30, '爸爸快照聚合：age 62 / 3 条评估 / GLU 上升预警 / 2 种�
     && snap.activeMedications.length === 2
     && snap.adherence7dPercent === 76
     && snap.medicationSafetyAlerts.length === 0;
+})());
+
+// ---------- V3：儿科退烧安全锁 ----------
+const NOW_ISO = NOW.toISOString();
+const feverLog = (medClass, hoursAgo, i = 0) => ({
+  id: `f_${medClass}_${i}`, memberId: 'm_baby', medClass,
+  medName: medClass === 'ibuprofen' ? '美林（布洛芬混悬液）' : '泰诺林（对乙酰氨基酚混悬滴剂）',
+  takenAt: new Date(NOW.getTime() - hoursAgo * 3600000).toISOString(),
+});
+check(31, '布洛芬 2h 前服用 → 冷却拦截，剩余 240 分钟', (() => {
+  const g = evaluateAntipyreticGuard([feverLog('ibuprofen', 2)], 'ibuprofen', NOW_ISO);
+  return g.canTakeNow === false && g.blockReason === 'cooldown' && g.remainingCooldownMinutes === 240;
+})());
+check(32, '布洛芬 6.5h 前服用 → 冷却已过可服', (() => {
+  const g = evaluateAntipyreticGuard([feverLog('ibuprofen', 6.5)], 'ibuprofen', NOW_ISO);
+  return g.canTakeNow === true && g.blockReason === null && g.remainingCooldownMinutes === 0;
+})());
+check(33, '对乙酰氨基酚 24h 内 4 次（末次 >4h）→ 24h 次数锁优先', (() => {
+  const logs = [5, 10, 15, 20].map((h, i) => feverLog('acetaminophen', h, i));
+  const g = evaluateAntipyreticGuard(logs, 'acetaminophen', NOW_ISO);
+  return g.canTakeNow === false && g.blockReason === 'max_24h_reached' && g.dosesLast24h === 4;
+})());
+check(34, '对乙酰氨基酚 4.5h 前服用（24h 内 2 次）→ 可服', (() => {
+  const logs = [feverLog('acetaminophen', 4.5, 0), feverLog('acetaminophen', 12, 1)];
+  const g = evaluateAntipyreticGuard(logs, 'acetaminophen', NOW_ISO);
+  return g.canTakeNow === true && g.dosesLast24h === 2;
+})());
+
+// ---------- V3：饮食禁忌聚合 & 快照手术输血/症状 ----------
+const statin = mkMed({ id: 'med_dad_statin', brandName: '立普妥', genericName: '阿托伐他汀钙片', activeIngredients: ['阿托伐他汀'] });
+const cefixime = mkMed({ id: 'med_cefixime', brandName: '世福素', genericName: '头孢克肟胶囊', activeIngredients: ['头孢克肟'], allergyClass: '头孢菌素类' });
+check(35, 'collectDietaryWarnings：他汀忌西柚 + 头孢严禁饮酒', (() => {
+  const warnings = collectDietaryWarnings([statin, cefixime]);
+  const statinW = warnings.find((w) => w.drugName === '立普妥');
+  const cephW = warnings.find((w) => w.drugName === '世福素');
+  return Boolean(statinW?.warning.includes('忌食西柚'))
+    && Boolean(cephW && /严禁饮酒|禁酒/.test(cephW.warning));
+})());
+check(36, '爸爸快照含 surgeries/transfusions/dietaryWarnings', (() => {
+  const snap = buildDeterministicSnapshot(dad, dadLabs, [dadAmlodipine, statin], NOW);
+  return snap.member.surgeries.includes('2019年 腹腔镜胆囊切除术')
+    && snap.member.transfusions.includes('无输血史')
+    && snap.dietaryWarnings.some((w) => w.drugName === '立普妥' && w.warning.includes('西柚'));
+})());
+check(37, '快照近 7 天症状：2 天前含入、8 天前排除', (() => {
+  const mkSym = (daysAgo, name) => ({
+    id: `s_${daysAgo}`, memberId: 'm_dad',
+    recordedAt: new Date(NOW.getTime() - daysAgo * 86400000).toISOString(),
+    symptomName: name, severity: 5,
+  });
+  const snap = buildDeterministicSnapshot(dad, [], [], NOW, [mkSym(2, '晨起头胀'), mkSym(8, '旧咳嗽')]);
+  return snap.recentSymptoms.length === 1 && snap.recentSymptoms[0].symptomName === '晨起头胀';
+})());
+check(38, 'redactPii：18 位身份证 / 11 位手机号 / 姓名：张三 全脱敏', (() => {
+  const r = redactPii('身份证号 110101199003077758 手机 13812345678 姓名：张三');
+  return r.includes('[身份证号已脱敏]') && r.includes('[手机号已脱敏]') && r.includes('姓名：[已脱敏]')
+    && !r.includes('110101199003077758') && !r.includes('13812345678') && !r.includes('张三');
 })());
 
 console.log('----------------------------------------');

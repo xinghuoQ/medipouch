@@ -3,10 +3,14 @@ import type {
   LabRecord,
   MedicationRecord,
   MemberPouch,
+  SymptomRecord,
 } from '../types';
 import { evaluateLabItem } from './labEvaluator';
 import { buildTrendAlerts } from './trendAnalyzer';
-import { checkActiveMedications } from './cdssChecker';
+import {
+  checkActiveMedications,
+  collectDietaryWarnings,
+} from './cdssChecker';
 
 export interface MedStats {
   regular: MedicationRecord[];
@@ -80,6 +84,7 @@ export function buildDeterministicSnapshot(
   labs: LabRecord[],
   meds: MedicationRecord[],
   now: Date = new Date(),
+  symptoms: SymptomRecord[] = [],
 ): DeterministicSnapshot {
   const age = now.getFullYear() - member.birthYear;
 
@@ -107,6 +112,22 @@ export function buildDeterministicSnapshot(
 
   const stats = computeMedStats(meds, now);
 
+  const sevenDaysAgo = now.getTime() - 7 * 86400000;
+  const recentSymptoms = symptoms
+    .filter((symptom) => {
+      const time = Date.parse(symptom.recordedAt);
+      return Number.isFinite(time) && time >= sevenDaysAgo && time <= now.getTime();
+    })
+    .sort((a, b) => b.recordedAt.localeCompare(a.recordedAt))
+    .map((symptom) => ({
+      recordedAt: symptom.recordedAt,
+      symptomName: symptom.symptomName,
+      severity: symptom.severity,
+      temperature: symptom.temperature,
+      trigger: symptom.trigger,
+      note: symptom.note,
+    }));
+
   return {
     generatedAt: now.toISOString(),
     member: {
@@ -116,11 +137,15 @@ export function buildDeterministicSnapshot(
       age,
       allergies: member.allergies,
       chronicConditions: member.chronicConditions,
+      surgeries: member.surgeries ?? [],
+      transfusions: member.transfusions ?? [],
     },
     labEvaluations,
     trendAlerts: buildTrendAlerts(labs, member.gender, age),
     activeMedications: meds.filter((med) => med.isActive),
     medicationSafetyAlerts: checkActiveMedications(meds, member.allergies),
     adherence7dPercent: stats.adherence,
+    dietaryWarnings: collectDietaryWarnings(meds),
+    recentSymptoms,
   };
 }

@@ -91,6 +91,27 @@ export default function IceCardOverlay({
           )}
         </section>
 
+        <section
+          className="mt-3 rounded-2xl bg-white px-4 py-3"
+          data-ice-surgery
+        >
+          <p className="text-[11px] font-bold tracking-widest text-red-500">
+            手术史 / 输血史（术前重要）
+          </p>
+          <div className="mt-1 space-y-0.5 text-base font-bold leading-6 text-slate-800">
+            <p>
+              手术史：
+              {member.surgeries?.length ? member.surgeries.join('；') : '未记录'}
+            </p>
+            <p>
+              输血史：
+              {member.transfusions?.length
+                ? member.transfusions.join('；')
+                : '未记录'}
+            </p>
+          </div>
+        </section>
+
         <section className="mt-3 rounded-2xl bg-white px-4 py-3">
           <p className="flex items-center gap-1 text-[11px] font-bold tracking-widest text-red-500">
             <Pill size={13} />

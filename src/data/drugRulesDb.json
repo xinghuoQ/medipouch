@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "3.0",
   "drugs": [
     {
       "id": "amlodipine",
@@ -9,7 +9,9 @@
       "allergyClass": null,
       "category": "降压药",
       "defaultDosage": "5mg 每次1片",
-      "defaultFrequency": "每日1次 早餐后"
+      "defaultFrequency": "每日1次 早餐后",
+      "usageSummary": "长效降压药，每天固定时间服1次，平稳控制血压。",
+      "dietaryWarnings": ["避免大量饮用西柚汁，可能增强降压效果", "起身/起床时动作放缓，防体位性低血压头晕跌倒", "限制饮酒，酒精可加重头晕低血压"]
     },
     {
       "id": "metformin",
@@ -19,7 +21,9 @@
       "allergyClass": null,
       "category": "降糖药",
       "defaultDosage": "0.5g 每次1片",
-      "defaultFrequency": "每日2次 随餐"
+      "defaultFrequency": "每日2次 随餐",
+      "usageSummary": "一线降糖药，随餐或餐后服用可减轻胃肠不适。",
+      "dietaryWarnings": ["服药期间避免大量饮酒，增加乳酸酸中毒与低血糖风险", "长期服用注意监测维生素B12"]
     },
     {
       "id": "aspirin",
@@ -29,7 +33,9 @@
       "allergyClass": null,
       "category": "抗血小板",
       "defaultDosage": "100mg 每次1片",
-      "defaultFrequency": "每日1次 睡前"
+      "defaultFrequency": "每日1次 睡前",
+      "usageSummary": "小剂量抗血小板，预防心梗脑梗，肠溶片整片吞服。",
+      "dietaryWarnings": ["建议餐后服用，减少胃部刺激", "避免饮酒，酒精增加胃出血风险", "勿与布洛芬等其他解热镇痛药随意叠加"]
     },
     {
       "id": "ibuprofen_sr",
@@ -39,7 +45,10 @@
       "allergyClass": null,
       "category": "解热镇痛",
       "defaultDosage": "0.3g 每次1粒",
-      "defaultFrequency": "每日2次 必要时"
+      "defaultFrequency": "每日2次 必要时",
+      "usageSummary": "解热镇痛抗炎药，缓释胶囊整粒吞服，不作为儿童退烧首选。",
+      "dietaryWarnings": ["餐后服用或与食物同服，减少伤胃", "避免饮酒，增加胃出血风险", "勿与复方感冒药/其他解热镇痛药叠加，防成分重复过量"],
+      "feverMedClass": "ibuprofen"
     },
     {
       "id": "ibuprofen_susp",
@@ -49,7 +58,10 @@
       "allergyClass": null,
       "category": "解热镇痛",
       "defaultDosage": "按体重5-10mg/kg 每次",
-      "defaultFrequency": "必要时每6-8小时1次"
+      "defaultFrequency": "必要时每6-8小时1次",
+      "usageSummary": "儿童常用退烧药，按体重给药，两次间隔至少6小时，24小时不超过4次。",
+      "dietaryWarnings": ["餐后服用或与食物同服，减少伤胃", "避免饮酒，增加胃出血风险", "勿与复方感冒药/其他解热镇痛药叠加，防成分重复过量"],
+      "feverMedClass": "ibuprofen"
     },
     {
       "id": "amoxicillin",
@@ -59,7 +71,9 @@
       "allergyClass": "青霉素类",
       "category": "抗菌药",
       "defaultDosage": "0.5g 每次1粒",
-      "defaultFrequency": "每日3次"
+      "defaultFrequency": "每日3次",
+      "usageSummary": "青霉素类抗生素，按疗程服完，不可自行停药。",
+      "dietaryWarnings": ["建议餐后服用减轻胃肠不适", "避免饮酒"]
     },
     {
       "id": "cefixime",
@@ -69,7 +83,9 @@
       "allergyClass": "头孢菌素类",
       "category": "抗菌药",
       "defaultDosage": "0.1g 每次1粒",
-      "defaultFrequency": "每日2次"
+      "defaultFrequency": "每日2次",
+      "usageSummary": "头孢类抗生素，按医嘱足疗程服用。",
+      "dietaryWarnings": ["服药期间及停药后7天内严禁饮酒及含酒精食品/药品（双硫仑样反应）", "餐后服用减轻胃肠不适"]
     },
     {
       "id": "warfarin",
@@ -79,7 +95,9 @@
       "allergyClass": null,
       "category": "抗凝药",
       "defaultDosage": "2.5mg 每次1片",
-      "defaultFrequency": "每日1次 固定时间"
+      "defaultFrequency": "每日1次 固定时间",
+      "usageSummary": "抗凝药，需定期监测INR，剂量严格遵医嘱。",
+      "dietaryWarnings": ["绿叶蔬菜摄入量保持稳定，勿忽多忽少（维生素K影响药效）", "避免饮酒", "避免自行大量服用鱼油、银杏等保健品"]
     },
     {
       "id": "atorvastatin",
@@ -89,7 +107,9 @@
       "allergyClass": null,
       "category": "调脂药",
       "defaultDosage": "20mg 每次1片",
-      "defaultFrequency": "每日1次 晚间"
+      "defaultFrequency": "每日1次 晚间",
+      "usageSummary": "他汀类调脂药，晚间服用，需长期坚持。",
+      "dietaryWarnings": ["服药期间忌食西柚及西柚汁，增加肌肉损伤风险", "限制饮酒，加重肝脏负担"]
     },
     {
       "id": "clarithromycin",
@@ -99,7 +119,9 @@
       "allergyClass": null,
       "category": "抗菌药",
       "defaultDosage": "0.25g 每次1片",
-      "defaultFrequency": "每日2次"
+      "defaultFrequency": "每日2次",
+      "usageSummary": "大环内酯类抗生素，餐后服用。",
+      "dietaryWarnings": ["避免饮酒，加重胃肠不适", "避免大量西柚汁", "与多种药物相互作用，就诊时告知在用药物"]
     },
     {
       "id": "acetaminophen_complex",
@@ -109,7 +131,10 @@
       "allergyClass": null,
       "category": "解热镇痛",
       "defaultDosage": "每次1片",
-      "defaultFrequency": "必要时每6小时1次"
+      "defaultFrequency": "必要时每6小时1次",
+      "usageSummary": "复方感冒药，缓解发热、鼻塞、咳嗽等症状。",
+      "dietaryWarnings": ["严禁饮酒，增加肝损伤与嗜睡风险", "勿与其他含对乙酰氨基酚的退烧药/感冒药叠加", "服后可能嗜睡，避免驾车"],
+      "feverMedClass": "acetaminophen"
     },
     {
       "id": "paracetamol",
@@ -119,7 +144,10 @@
       "allergyClass": null,
       "category": "解热镇痛",
       "defaultDosage": "0.5g 每次1片",
-      "defaultFrequency": "必要时每4-6小时1次"
+      "defaultFrequency": "必要时每4-6小时1次",
+      "usageSummary": "常用退烧止痛药，两次间隔至少4小时，24小时不超过4次。",
+      "dietaryWarnings": ["严禁饮酒，酒精显著增加肝损伤风险", "勿与复方感冒药叠加，防对乙酰氨基酚重复过量"],
+      "feverMedClass": "acetaminophen"
     },
     {
       "id": "nifedipine",
@@ -129,7 +157,9 @@
       "allergyClass": null,
       "category": "降压药",
       "defaultDosage": "30mg 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "长效降压药，控释片须整片吞服，不可掰开或嚼碎。",
+      "dietaryWarnings": ["忌食西柚/西柚汁，可显著升高血药浓度", "起身缓慢防体位性低血压", "限制饮酒"]
     },
     {
       "id": "valsartan",
@@ -139,7 +169,9 @@
       "allergyClass": null,
       "category": "降压药",
       "defaultDosage": "80mg 每次1粒",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "每日1次平稳降压，对心脏和肾脏有保护作用。",
+      "dietaryWarnings": ["避免自行使用低钠盐/代盐（含钾高），防血钾升高", "起身缓慢防体位性低血压", "限制饮酒"]
     },
     {
       "id": "irbesartan",
@@ -149,7 +181,9 @@
       "allergyClass": null,
       "category": "降压药",
       "defaultDosage": "150mg 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "每日1次平稳降压，对糖尿病肾病有保护作用。",
+      "dietaryWarnings": ["避免自行使用低钠盐/代盐（含钾高），防血钾升高", "起身缓慢防体位性低血压", "限制饮酒"]
     },
     {
       "id": "losartan",
@@ -159,7 +193,9 @@
       "allergyClass": null,
       "category": "降压药",
       "defaultDosage": "50mg 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "每日1次平稳降压，兼有轻度降尿酸作用。",
+      "dietaryWarnings": ["避免自行使用低钠盐/代盐（含钾高），防血钾升高", "起身缓慢防体位性低血压", "限制饮酒"]
     },
     {
       "id": "olmesartan",
@@ -169,7 +205,9 @@
       "allergyClass": null,
       "category": "降压药",
       "defaultDosage": "20mg 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "每日1次长效降压，平稳控制全天血压。",
+      "dietaryWarnings": ["避免自行使用低钠盐/代盐（含钾高），防血钾升高", "起身缓慢防体位性低血压", "限制饮酒"]
     },
     {
       "id": "amlodipine_valsartan",
@@ -179,7 +217,9 @@
       "allergyClass": null,
       "category": "降压药",
       "defaultDosage": "每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "氨氯地平+缬沙坦复方降压片，每日1次。",
+      "dietaryWarnings": ["避免大量饮用西柚汁", "避免自行使用低钠盐/代盐，防血钾升高", "起身缓慢防体位性低血压", "限制饮酒"]
     },
     {
       "id": "metoprolol",
@@ -189,7 +229,9 @@
       "allergyClass": null,
       "category": "降压药",
       "defaultDosage": "25mg 每次1片",
-      "defaultFrequency": "每日2次"
+      "defaultFrequency": "每日2次",
+      "usageSummary": "减慢心率、降低血压，不可突然停药，需遵医嘱逐渐减量。",
+      "dietaryWarnings": ["限制饮酒，酒精加重低血压与头晕", "起身缓慢防体位性低血压", "糖尿病患者注意：可能掩盖低血糖心慌症状"]
     },
     {
       "id": "bisoprolol",
@@ -199,7 +241,9 @@
       "allergyClass": null,
       "category": "降压药",
       "defaultDosage": "5mg 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "长效β受体阻滞剂，每日1次，不可突然停药。",
+      "dietaryWarnings": ["限制饮酒，酒精加重低血压与头晕", "起身缓慢防体位性低血压", "糖尿病患者注意：可能掩盖低血糖心慌症状"]
     },
     {
       "id": "hydrochlorothiazide",
@@ -209,7 +253,9 @@
       "allergyClass": null,
       "category": "降压药",
       "defaultDosage": "25mg 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "利尿降压，建议早晨服用以免夜尿影响睡眠。",
+      "dietaryWarnings": ["限制饮酒", "起身缓慢防体位性低血压", "适量补充含钾食物（如香蕉、橙子），防低钾"]
     },
     {
       "id": "furosemide",
@@ -219,7 +265,9 @@
       "allergyClass": null,
       "category": "利尿剂",
       "defaultDosage": "20mg 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "强效利尿剂，早晨服用，注意监测电解质。",
+      "dietaryWarnings": ["限制饮酒", "起身缓慢防体位性低血压", "适量补充含钾食物，防低钾"]
     },
     {
       "id": "spironolactone",
@@ -229,7 +277,9 @@
       "allergyClass": null,
       "category": "利尿剂",
       "defaultDosage": "20mg 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "保钾利尿剂，常用于心衰与水肿。",
+      "dietaryWarnings": ["避免低钠盐/代盐及大量高钾食物，防高钾血症", "限制饮酒", "起身缓慢防体位性低血压"]
     },
     {
       "id": "nitroglycerin",
@@ -239,7 +289,9 @@
       "allergyClass": null,
       "category": "抗心绞痛",
       "defaultDosage": "0.5mg 舌下含服1片",
-      "defaultFrequency": "心绞痛发作时"
+      "defaultFrequency": "心绞痛发作时",
+      "usageSummary": "心绞痛发作时舌下含服，含服时坐下以防头晕跌倒。",
+      "dietaryWarnings": ["严禁饮酒，酒精可加重低血压", "含服后缓慢起身，防体位性低血压"]
     },
     {
       "id": "isosorbide_mononitrate",
@@ -249,7 +301,9 @@
       "allergyClass": null,
       "category": "抗心绞痛",
       "defaultDosage": "40mg 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "长效预防心绞痛，每日固定时间服用。",
+      "dietaryWarnings": ["严禁饮酒", "起身缓慢防体位性低血压"]
     },
     {
       "id": "acarbose",
@@ -259,7 +313,9 @@
       "allergyClass": null,
       "category": "降糖药",
       "defaultDosage": "50mg 每次1片",
-      "defaultFrequency": "每日3次 第一口饭嚼服"
+      "defaultFrequency": "每日3次 第一口饭嚼服",
+      "usageSummary": "随第一口饭嚼服，降低餐后血糖。",
+      "dietaryWarnings": ["避免饮酒", "发生低血糖时须用葡萄糖纠正，蔗糖/白糖无效", "减少产气食物可减轻腹胀"]
     },
     {
       "id": "glimepiride",
@@ -269,7 +325,9 @@
       "allergyClass": null,
       "category": "降糖药",
       "defaultDosage": "2mg 每次1片",
-      "defaultFrequency": "每日1次 早餐前"
+      "defaultFrequency": "每日1次 早餐前",
+      "usageSummary": "促胰岛素分泌降糖药，餐前服用，服药后须按时进餐防低血糖。",
+      "dietaryWarnings": ["严禁空腹饮酒，酒精可诱发严重低血糖", "服药后按时进餐，随身携带糖果备用"]
     },
     {
       "id": "gliclazide",
@@ -279,7 +337,9 @@
       "allergyClass": null,
       "category": "降糖药",
       "defaultDosage": "30mg 每次1片",
-      "defaultFrequency": "每日1次 早餐前"
+      "defaultFrequency": "每日1次 早餐前",
+      "usageSummary": "促胰岛素分泌降糖药，缓释片整片吞服，随早餐服用。",
+      "dietaryWarnings": ["严禁空腹饮酒，酒精可诱发严重低血糖", "服药后按时进餐，随身携带糖果备用"]
     },
     {
       "id": "sitagliptin",
@@ -289,7 +349,9 @@
       "allergyClass": null,
       "category": "降糖药",
       "defaultDosage": "100mg 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "每日1次降糖，低血糖风险小，可与食物同服。",
+      "dietaryWarnings": ["限制饮酒"]
     },
     {
       "id": "dapagliflozin",
@@ -299,7 +361,9 @@
       "allergyClass": null,
       "category": "降糖药",
       "defaultDosage": "10mg 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "通过尿液排糖降糖，注意多饮水、保持会阴清洁。",
+      "dietaryWarnings": ["多饮水防脱水与泌尿感染", "避免大量饮酒，增加酮症风险", "不宜过度节食/生酮饮食"]
     },
     {
       "id": "metformin_sr",
@@ -309,7 +373,9 @@
       "allergyClass": null,
       "category": "降糖药",
       "defaultDosage": "0.5g 每次1片",
-      "defaultFrequency": "每日1次 晚餐时"
+      "defaultFrequency": "每日1次 晚餐时",
+      "usageSummary": "二甲双胍缓释片，整片吞服，随晚餐服用。",
+      "dietaryWarnings": ["服药期间避免大量饮酒，增加乳酸酸中毒与低血糖风险", "不可掰开或嚼碎", "长期服用注意监测维生素B12"]
     },
     {
       "id": "levothyroxine",
@@ -319,7 +385,9 @@
       "allergyClass": null,
       "category": "内分泌用药",
       "defaultDosage": "50μg 每次1片",
-      "defaultFrequency": "每日1次 早餐前空腹"
+      "defaultFrequency": "每日1次 早餐前空腹",
+      "usageSummary": "甲状腺激素替代治疗，清晨空腹服用，服后半小时再进食。",
+      "dietaryWarnings": ["清晨空腹服用，与早餐间隔至少30分钟", "与牛奶、豆浆、钙片、铁剂间隔至少4小时"]
     },
     {
       "id": "omeprazole",
@@ -329,7 +397,9 @@
       "allergyClass": null,
       "category": "胃药",
       "defaultDosage": "20mg 每次1粒",
-      "defaultFrequency": "每日1次 早餐前"
+      "defaultFrequency": "每日1次 早餐前",
+      "usageSummary": "质子泵抑制剂，早餐前30分钟空腹整粒吞服。",
+      "dietaryWarnings": ["早餐前30分钟空腹服用", "避免浓茶、咖啡、辛辣及饮酒，加重反酸"]
     },
     {
       "id": "rabeprazole",
@@ -339,7 +409,9 @@
       "allergyClass": null,
       "category": "胃药",
       "defaultDosage": "10mg 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "质子泵抑制剂，早餐前30分钟空腹整片吞服。",
+      "dietaryWarnings": ["早餐前30分钟空腹服用", "避免浓茶、咖啡、辛辣及饮酒，加重反酸"]
     },
     {
       "id": "hydrotalcite",
@@ -349,7 +421,9 @@
       "allergyClass": null,
       "category": "胃药",
       "defaultDosage": "0.5g 每次2片",
-      "defaultFrequency": "餐后1-2小时嚼服"
+      "defaultFrequency": "餐后1-2小时嚼服",
+      "usageSummary": "抗酸兼胃黏膜保护，餐后1-2小时或睡前嚼服。",
+      "dietaryWarnings": ["与其他口服药间隔1-2小时，避免影响吸收", "避免饮酒及辛辣刺激"]
     },
     {
       "id": "montmorillonite",
@@ -359,7 +433,9 @@
       "allergyClass": null,
       "category": "止泻药",
       "defaultDosage": "3g 每次1袋",
-      "defaultFrequency": "每日3次"
+      "defaultFrequency": "每日3次",
+      "usageSummary": "吸附止泻药，两餐之间空腹冲服。",
+      "dietaryWarnings": ["与其他口服药间隔至少1-2小时", "避免饮酒及生冷刺激食物"]
     },
     {
       "id": "ors_iii",
@@ -369,7 +445,9 @@
       "allergyClass": null,
       "category": "补液盐",
       "defaultDosage": "1袋溶于250ml温水",
-      "defaultFrequency": "腹泻期间分次口服"
+      "defaultFrequency": "腹泻期间分次口服",
+      "usageSummary": "口服补液盐，按说明书整袋冲配，少量多次饮用。",
+      "dietaryWarnings": ["严格按说明书水量冲配，勿自行加糖或浓缩", "避免用果汁/牛奶冲配"]
     },
     {
       "id": "loratadine",
@@ -379,7 +457,9 @@
       "allergyClass": null,
       "category": "抗过敏",
       "defaultDosage": "10mg 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "长效抗过敏药，每日1次，嗜睡较轻。",
+      "dietaryWarnings": ["避免饮酒，加重嗜睡"]
     },
     {
       "id": "cetirizine",
@@ -389,7 +469,9 @@
       "allergyClass": null,
       "category": "抗过敏",
       "defaultDosage": "10mg 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "抗过敏药，每日1次，部分人有轻度嗜睡。",
+      "dietaryWarnings": ["避免饮酒，加重嗜睡", "服后避免驾车或高空作业"]
     },
     {
       "id": "chlorphenamine",
@@ -399,7 +481,9 @@
       "allergyClass": null,
       "category": "抗过敏",
       "defaultDosage": "4mg 每次1片",
-      "defaultFrequency": "每日3次"
+      "defaultFrequency": "每日3次",
+      "usageSummary": "第一代抗组胺药，嗜睡明显，服后勿驾车。",
+      "dietaryWarnings": ["严禁饮酒，显著加重中枢抑制", "服后避免驾车与操作机械"]
     },
     {
       "id": "ambroxol",
@@ -409,7 +493,9 @@
       "allergyClass": null,
       "category": "止咳化痰",
       "defaultDosage": "30mg 每次1片",
-      "defaultFrequency": "每日3次"
+      "defaultFrequency": "每日3次",
+      "usageSummary": "化痰药，餐后服用，多饮水有助排痰。",
+      "dietaryWarnings": ["多饮水稀释痰液", "避免饮酒"]
     },
     {
       "id": "dextromethorphan",
@@ -419,7 +505,9 @@
       "allergyClass": null,
       "category": "止咳化痰",
       "defaultDosage": "15mg 每次1片",
-      "defaultFrequency": "每日3次"
+      "defaultFrequency": "每日3次",
+      "usageSummary": "中枢镇咳药，用于干咳。",
+      "dietaryWarnings": ["严禁饮酒，加重中枢抑制", "避免与含相同成分的复方感冒药叠加"]
     },
     {
       "id": "oseltamivir",
@@ -429,7 +517,9 @@
       "allergyClass": null,
       "category": "抗病毒药",
       "defaultDosage": "75mg 每次1粒",
-      "defaultFrequency": "每日2次"
+      "defaultFrequency": "每日2次",
+      "usageSummary": "抗流感病毒药，发病48小时内开始服用效果最佳。",
+      "dietaryWarnings": ["与食物同服减轻胃肠不适", "避免饮酒"]
     },
     {
       "id": "levofloxacin",
@@ -439,7 +529,9 @@
       "allergyClass": null,
       "category": "抗菌药",
       "defaultDosage": "0.5g 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "喹诺酮类抗生素，18岁以下一般禁用，出现肌腱疼痛及时停药就医。",
+      "dietaryWarnings": ["与牛奶、酸奶、钙片、铁剂间隔至少2小时，避免影响吸收", "避免饮酒", "服药期间注意防晒"]
     },
     {
       "id": "moxifloxacin",
@@ -449,7 +541,21 @@
       "allergyClass": null,
       "category": "抗菌药",
       "defaultDosage": "0.4g 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "喹诺酮类抗生素，每日1次，18岁以下一般禁用。",
+      "dietaryWarnings": ["与牛奶、酸奶、钙片、铁剂间隔至少2小时，避免影响吸收", "避免饮酒", "服药期间注意防晒"]
+    },
+    {
+      "id": "doxycycline",
+      "genericName": "盐酸多西环素片",
+      "brandNames": ["强力霉素"],
+      "activeIngredients": ["多西环素"],
+      "allergyClass": "四环素类",
+      "category": "抗菌药",
+      "defaultDosage": "0.1g 每次1片",
+      "defaultFrequency": "每日2次 餐后",
+      "usageSummary": "四环素类抗生素，用足量水送服，服后30分钟内勿平躺。8岁以下儿童及孕妇一般禁用。",
+      "dietaryWarnings": ["与牛奶、酸奶、钙片、铁剂间隔至少2小时，避免影响吸收", "服药后勿立即平躺，防食管刺激", "服药期间注意防晒，避免暴晒"]
     },
     {
       "id": "cefuroxime",
@@ -459,7 +565,9 @@
       "allergyClass": "头孢菌素类",
       "category": "抗菌药",
       "defaultDosage": "0.25g 每次1片",
-      "defaultFrequency": "每日2次"
+      "defaultFrequency": "每日2次",
+      "usageSummary": "头孢类抗生素，餐后服用吸收更好，按医嘱足疗程。",
+      "dietaryWarnings": ["服药期间及停药后7天内严禁饮酒及含酒精食品/药品（双硫仑样反应）", "餐后服用"]
     },
     {
       "id": "azithromycin",
@@ -469,7 +577,9 @@
       "allergyClass": null,
       "category": "抗菌药",
       "defaultDosage": "0.5g 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "每日1次短疗程抗生素，按医嘱服完。",
+      "dietaryWarnings": ["避免饮酒", "与含铝镁抗酸药间隔2小时服用"]
     },
     {
       "id": "metronidazole",
@@ -479,7 +589,9 @@
       "allergyClass": null,
       "category": "抗菌药",
       "defaultDosage": "0.2g 每次1片",
-      "defaultFrequency": "每日3次"
+      "defaultFrequency": "每日3次",
+      "usageSummary": "抗厌氧菌/抗原虫药，餐后服用。",
+      "dietaryWarnings": ["服药期间及停药后7天内严禁饮酒及含酒精食品/药品（双硫仑样反应）", "餐后服用减轻胃肠不适"]
     },
     {
       "id": "fluconazole",
@@ -489,7 +601,9 @@
       "allergyClass": null,
       "category": "抗菌药",
       "defaultDosage": "0.15g 每次1粒",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "抗真菌药，按疗程服用。",
+      "dietaryWarnings": ["避免饮酒，加重肝脏负担", "避免大量西柚汁"]
     },
     {
       "id": "clopidogrel",
@@ -499,7 +613,9 @@
       "allergyClass": null,
       "category": "抗血小板",
       "defaultDosage": "75mg 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "抗血小板药，预防血栓，勿自行停药。",
+      "dietaryWarnings": ["避免饮酒，增加出血风险", "避免大量西柚汁"]
     },
     {
       "id": "rivaroxaban",
@@ -509,7 +625,9 @@
       "allergyClass": null,
       "category": "抗凝药",
       "defaultDosage": "10mg 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "新型口服抗凝药，15mg及以上规格须随餐服用。",
+      "dietaryWarnings": ["避免饮酒，增加出血风险", "15mg/20mg规格须随餐服用保证吸收"]
     },
     {
       "id": "dabigatran",
@@ -519,7 +637,9 @@
       "allergyClass": null,
       "category": "抗凝药",
       "defaultDosage": "110mg 每次1粒",
-      "defaultFrequency": "每日2次"
+      "defaultFrequency": "每日2次",
+      "usageSummary": "抗凝药，整粒吞服，不可打开胶囊。",
+      "dietaryWarnings": ["避免饮酒，增加出血风险", "餐后服用减轻胃肠不适"]
     },
     {
       "id": "digoxin",
@@ -529,7 +649,9 @@
       "allergyClass": null,
       "category": "强心药",
       "defaultDosage": "0.125mg 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "强心药，治疗窗窄，严格遵医嘱，勿自行调整剂量。",
+      "dietaryWarnings": ["与高纤维食物/麸皮间隔服用，避免影响吸收", "避免饮酒", "低钾会加重中毒风险，注意电解质"]
     },
     {
       "id": "amiodarone",
@@ -539,7 +661,9 @@
       "allergyClass": null,
       "category": "抗心律失常药",
       "defaultDosage": "0.2g 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "抗心律失常药，需定期复查甲状腺、肝功能与肺部。",
+      "dietaryWarnings": ["忌食西柚/西柚汁，可升高血药浓度", "避免饮酒"]
     },
     {
       "id": "diltiazem",
@@ -549,7 +673,9 @@
       "allergyClass": null,
       "category": "降压药",
       "defaultDosage": "30mg 每次1片",
-      "defaultFrequency": "每日3次"
+      "defaultFrequency": "每日3次",
+      "usageSummary": "降压兼控制心率，整片吞服。",
+      "dietaryWarnings": ["避免西柚/西柚汁", "限制饮酒", "起身缓慢防体位性低血压"]
     },
     {
       "id": "captopril",
@@ -559,7 +685,9 @@
       "allergyClass": null,
       "category": "降压药",
       "defaultDosage": "25mg 每次1片",
-      "defaultFrequency": "每日3次"
+      "defaultFrequency": "每日3次",
+      "usageSummary": "短效降压药，宜餐前1小时服用，食物影响吸收。",
+      "dietaryWarnings": ["餐前1小时空腹服用", "避免低钠盐/代盐，防高钾", "起身缓慢防体位性低血压", "限制饮酒"]
     },
     {
       "id": "enalapril",
@@ -569,7 +697,9 @@
       "allergyClass": null,
       "category": "降压药",
       "defaultDosage": "10mg 每次1片",
-      "defaultFrequency": "每日2次"
+      "defaultFrequency": "每日2次",
+      "usageSummary": "每日1次长效降压，干咳明显时告知医生。",
+      "dietaryWarnings": ["避免低钠盐/代盐，防高钾", "起身缓慢防体位性低血压", "限制饮酒"]
     },
     {
       "id": "perindopril",
@@ -579,7 +709,9 @@
       "allergyClass": null,
       "category": "降压药",
       "defaultDosage": "4mg 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "每日1次长效降压，清晨服用。",
+      "dietaryWarnings": ["避免低钠盐/代盐，防高钾", "起身缓慢防体位性低血压", "限制饮酒"]
     },
     {
       "id": "reserpine_compound",
@@ -589,7 +721,9 @@
       "allergyClass": null,
       "category": "降压药",
       "defaultDosage": "每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "复方降压制剂，按医嘱固定服用。",
+      "dietaryWarnings": ["严禁饮酒，加重嗜睡与低血压", "起身缓慢防体位性低血压"]
     },
     {
       "id": "salbutamol",
@@ -599,7 +733,9 @@
       "allergyClass": null,
       "category": "平喘药",
       "defaultDosage": "100μg 每次1-2揿",
-      "defaultFrequency": "必要时"
+      "defaultFrequency": "必要时",
+      "usageSummary": "急救平喘气雾剂，发作时吸入。",
+      "dietaryWarnings": ["避免大量浓茶、咖啡，加重心悸", "限制饮酒"]
     },
     {
       "id": "budesonide",
@@ -609,7 +745,9 @@
       "allergyClass": null,
       "category": "平喘药",
       "defaultDosage": "200μg 每次1吸",
-      "defaultFrequency": "每日2次"
+      "defaultFrequency": "每日2次",
+      "usageSummary": "吸入激素控制哮喘，每日规律使用，吸后务必漱口。",
+      "dietaryWarnings": ["吸入后清水漱口，防口腔真菌感染", "避免饮酒"]
     },
     {
       "id": "montelukast",
@@ -619,7 +757,9 @@
       "allergyClass": null,
       "category": "平喘药",
       "defaultDosage": "10mg 每次1片",
-      "defaultFrequency": "每日1次 睡前"
+      "defaultFrequency": "每日1次 睡前",
+      "usageSummary": "每晚1次口服，用于哮喘与过敏性鼻炎长期控制。",
+      "dietaryWarnings": ["避免饮酒"]
     },
     {
       "id": "vitamin_d",
@@ -629,7 +769,9 @@
       "allergyClass": null,
       "category": "维生素",
       "defaultDosage": "400IU 每次1粒",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "促进钙吸收，随餐（含脂肪食物）服用吸收更好。",
+      "dietaryWarnings": ["随含脂肪的餐食服用，吸收更好"]
     },
     {
       "id": "calcium_d3",
@@ -639,7 +781,9 @@
       "allergyClass": null,
       "category": "矿物质补充",
       "defaultDosage": "每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "补钙+维生素D，随餐或餐后服用。",
+      "dietaryWarnings": ["与左甲状腺素、喹诺酮/四环素类抗生素间隔2-4小时", "避免与大量浓茶、咖啡同服"]
     },
     {
       "id": "ferrous_sulfate",
@@ -649,7 +793,9 @@
       "allergyClass": null,
       "category": "补血药",
       "defaultDosage": "0.3g 每次1片",
-      "defaultFrequency": "每日3次 餐后"
+      "defaultFrequency": "每日3次 餐后",
+      "usageSummary": "补铁药，餐后服用减轻胃肠刺激，大便变黑属正常。",
+      "dietaryWarnings": ["避免与浓茶、咖啡、牛奶同服，影响铁吸收", "与维生素C/橙汁同服可促进吸收", "与钙片、喹诺酮/四环素类抗生素间隔2小时"]
     },
     {
       "id": "folic_acid",
@@ -659,7 +805,9 @@
       "allergyClass": null,
       "category": "维生素",
       "defaultDosage": "0.4mg 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "叶酸补充剂，备孕及孕期常用。",
+      "dietaryWarnings": ["避免大量饮酒，影响叶酸吸收"]
     },
     {
       "id": "allopurinol",
@@ -669,7 +817,9 @@
       "allergyClass": null,
       "category": "降尿酸药",
       "defaultDosage": "0.1g 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "降尿酸药，从小剂量起始，多饮水。",
+      "dietaryWarnings": ["每日多饮水（约2000ml）", "严格限酒尤其啤酒", "限制高嘌呤食物（动物内脏、浓肉汤、海鲜）"]
     },
     {
       "id": "febuxostat",
@@ -679,7 +829,9 @@
       "allergyClass": null,
       "category": "降尿酸药",
       "defaultDosage": "40mg 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "降尿酸药，每日1次。",
+      "dietaryWarnings": ["严格限酒尤其啤酒", "限制高嘌呤食物", "多饮水"]
     },
     {
       "id": "colchicine",
@@ -689,7 +841,9 @@
       "allergyClass": null,
       "category": "抗痛风药",
       "defaultDosage": "0.5mg 每次1片",
-      "defaultFrequency": "每日2次"
+      "defaultFrequency": "每日2次",
+      "usageSummary": "痛风急性发作抗炎药，出现腹泻及时减量就医。",
+      "dietaryWarnings": ["忌食西柚/西柚汁，可显著升高秋水仙碱毒性", "严格限酒", "限制高嘌呤食物"]
     },
     {
       "id": "celecoxib",
@@ -699,7 +853,9 @@
       "allergyClass": null,
       "category": "解热镇痛",
       "defaultDosage": "0.2g 每次1粒",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "选择性抗炎镇痛药，餐后服用。",
+      "dietaryWarnings": ["餐后服用或与食物同服，减少伤胃", "避免饮酒，增加胃出血风险", "勿与其他解热镇痛药叠加"]
     },
     {
       "id": "diclofenac",
@@ -709,7 +865,9 @@
       "allergyClass": null,
       "category": "解热镇痛",
       "defaultDosage": "75mg 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "抗炎镇痛药，缓释片整片吞服，餐后服用。",
+      "dietaryWarnings": ["餐后服用，减少伤胃", "避免饮酒，增加胃出血风险", "勿与其他解热镇痛药叠加"]
     },
     {
       "id": "etoricoxib",
@@ -719,7 +877,9 @@
       "allergyClass": null,
       "category": "解热镇痛",
       "defaultDosage": "60mg 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "选择性抗炎镇痛药，每日1次。",
+      "dietaryWarnings": ["餐后服用或与食物同服，减少伤胃", "避免饮酒，增加胃出血风险", "勿与其他解热镇痛药叠加"]
     },
     {
       "id": "mecobalamin",
@@ -729,7 +889,9 @@
       "allergyClass": null,
       "category": "神经营养药",
       "defaultDosage": "0.5mg 每次1片",
-      "defaultFrequency": "每日3次"
+      "defaultFrequency": "每日3次",
+      "usageSummary": "活性维生素B12，用于周围神经病变。",
+      "dietaryWarnings": ["避免大量饮酒，影响B族维生素吸收"]
     },
     {
       "id": "gabapentin",
@@ -739,7 +901,9 @@
       "allergyClass": null,
       "category": "神经系统用药",
       "defaultDosage": "0.3g 每次1粒",
-      "defaultFrequency": "每日3次"
+      "defaultFrequency": "每日3次",
+      "usageSummary": "神经痛/抗癫痫药，不可突然停药。",
+      "dietaryWarnings": ["严禁饮酒，加重头晕嗜睡", "与含铝镁抗酸药间隔2小时"]
     },
     {
       "id": "pregabalin",
@@ -749,7 +913,9 @@
       "allergyClass": null,
       "category": "神经系统用药",
       "defaultDosage": "75mg 每次1粒",
-      "defaultFrequency": "每日2次"
+      "defaultFrequency": "每日2次",
+      "usageSummary": "神经痛/抗癫痫药，不可突然停药。",
+      "dietaryWarnings": ["严禁饮酒，加重头晕嗜睡"]
     },
     {
       "id": "zopiclone",
@@ -759,7 +925,9 @@
       "allergyClass": null,
       "category": "镇静催眠药",
       "defaultDosage": "7.5mg 每次1片",
-      "defaultFrequency": "每晚睡前"
+      "defaultFrequency": "每晚睡前",
+      "usageSummary": "镇静催眠药，睡前服用，短期使用。",
+      "dietaryWarnings": ["严禁饮酒，可致严重呼吸抑制", "避免晚间浓茶、咖啡"]
     },
     {
       "id": "estazolam",
@@ -769,7 +937,9 @@
       "allergyClass": null,
       "category": "镇静催眠药",
       "defaultDosage": "1mg 每次1片",
-      "defaultFrequency": "每晚睡前"
+      "defaultFrequency": "每晚睡前",
+      "usageSummary": "镇静催眠药，睡前服用，短期使用。",
+      "dietaryWarnings": ["严禁饮酒，可致严重呼吸抑制", "避免晚间浓茶、咖啡"]
     },
     {
       "id": "sertraline",
@@ -779,7 +949,9 @@
       "allergyClass": null,
       "category": "抗抑郁药",
       "defaultDosage": "50mg 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "抗抑郁药，起效需2-4周，不可自行骤停。",
+      "dietaryWarnings": ["避免饮酒，加重嗜睡与情绪波动", "避免大量西柚汁"]
     },
     {
       "id": "fluoxetine",
@@ -789,7 +961,9 @@
       "allergyClass": null,
       "category": "抗抑郁药",
       "defaultDosage": "20mg 每次1粒",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "抗抑郁药，早晨服用，起效需2-4周，不可自行骤停。",
+      "dietaryWarnings": ["避免饮酒，加重中枢抑制与情绪波动"]
     },
     {
       "id": "venlafaxine",
@@ -799,7 +973,9 @@
       "allergyClass": null,
       "category": "抗抑郁药",
       "defaultDosage": "75mg 每次1粒",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "抗抑郁药，缓释胶囊整粒吞服，随餐服用。",
+      "dietaryWarnings": ["避免饮酒，加重中枢抑制与情绪波动"]
     },
     {
       "id": "trazodone",
@@ -809,7 +985,9 @@
       "allergyClass": null,
       "category": "抗抑郁药",
       "defaultDosage": "50mg 每次1片",
-      "defaultFrequency": "每晚睡前"
+      "defaultFrequency": "每晚睡前",
+      "usageSummary": "抗抑郁兼助眠药，睡前服用。",
+      "dietaryWarnings": ["避免饮酒，加重中枢抑制", "避免大量西柚汁"]
     },
     {
       "id": "tamsulosin",
@@ -819,7 +997,9 @@
       "allergyClass": null,
       "category": "前列腺用药",
       "defaultDosage": "0.2mg 每次1粒",
-      "defaultFrequency": "每日1次 餐后"
+      "defaultFrequency": "每日1次 餐后",
+      "usageSummary": "改善前列腺增生排尿症状，餐后固定时间服用。",
+      "dietaryWarnings": ["起身/起床动作放缓，防体位性低血压头晕跌倒", "避免饮酒，加重低血压"]
     },
     {
       "id": "finasteride",
@@ -829,7 +1009,9 @@
       "allergyClass": null,
       "category": "前列腺用药",
       "defaultDosage": "5mg 每次1片",
-      "defaultFrequency": "每日1次"
+      "defaultFrequency": "每日1次",
+      "usageSummary": "缩小前列腺体积，起效需数月，孕妇勿接触碎药片。",
+      "dietaryWarnings": ["避免大量饮酒，加重排尿症状"]
     },
     {
       "id": "tadalafil",
@@ -839,7 +1021,9 @@
       "allergyClass": null,
       "category": "男科用药",
       "defaultDosage": "10mg 每次1片",
-      "defaultFrequency": "必要时"
+      "defaultFrequency": "必要时",
+      "usageSummary": "男科用药，按需服用，严禁与硝酸酯类同用。",
+      "dietaryWarnings": ["避免大量饮酒，加重低血压", "忌食西柚/西柚汁，可升高血药浓度"]
     },
     {
       "id": "sildenafil",
@@ -849,7 +1033,9 @@
       "allergyClass": null,
       "category": "男科用药",
       "defaultDosage": "50mg 每次1片",
-      "defaultFrequency": "必要时"
+      "defaultFrequency": "必要时",
+      "usageSummary": "男科用药，性活动前按需服用，严禁与硝酸酯类同用。",
+      "dietaryWarnings": ["避免大量饮酒，加重低血压", "忌食西柚/西柚汁，可升高血药浓度", "高脂餐会延迟起效，宜空腹或餐后2小时服用"]
     },
     {
       "id": "levofloxacin_eye",
@@ -859,7 +1045,9 @@
       "allergyClass": null,
       "category": "眼科用药",
       "defaultDosage": "每次1滴",
-      "defaultFrequency": "每日4次"
+      "defaultFrequency": "每日4次",
+      "usageSummary": "眼部抗感染滴眼液，滴后按压内眼角1-2分钟。",
+      "dietaryWarnings": []
     },
     {
       "id": "sodium_hyaluronate_eye",
@@ -869,7 +1057,9 @@
       "allergyClass": null,
       "category": "眼科用药",
       "defaultDosage": "每次1滴",
-      "defaultFrequency": "每日3-4次"
+      "defaultFrequency": "每日3-4次",
+      "usageSummary": "人工泪液，缓解干眼。",
+      "dietaryWarnings": []
     },
     {
       "id": "povidone_iodine",
@@ -879,7 +1069,9 @@
       "allergyClass": null,
       "category": "皮肤消毒",
       "defaultDosage": "适量外涂",
-      "defaultFrequency": "必要时"
+      "defaultFrequency": "必要时",
+      "usageSummary": "皮肤消毒外用，不可口服。",
+      "dietaryWarnings": []
     },
     {
       "id": "erythromycin_ointment",
@@ -889,7 +1081,9 @@
       "allergyClass": null,
       "category": "皮肤用药",
       "defaultDosage": "适量外涂",
-      "defaultFrequency": "每日2次"
+      "defaultFrequency": "每日2次",
+      "usageSummary": "皮肤外用抗生素软膏，薄涂患处。",
+      "dietaryWarnings": []
     },
     {
       "id": "gemfibrozil",
@@ -899,7 +1093,9 @@
       "allergyClass": null,
       "category": "调脂药",
       "defaultDosage": "0.6g 每次1粒",
-      "defaultFrequency": "每日2次"
+      "defaultFrequency": "每日2次",
+      "usageSummary": "贝特类调脂药，餐前半小时服用。",
+      "dietaryWarnings": ["避免饮酒，加重肝脏负担", "与他汀类联用须遵医嘱，肌病风险升高"]
     }
   ],
   "ddiPairs": [

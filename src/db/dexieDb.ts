@@ -1,8 +1,11 @@
 import Dexie, { type EntityTable } from 'dexie';
 import type {
+  FeverMedLog,
   LabRecord,
   MedicationRecord,
   MemberPouch,
+  SymptomRecord,
+  VaccineRecord,
   VisitRecord,
   VitalRecord,
 } from '../types';
@@ -18,6 +21,9 @@ export class MediPouchDb extends Dexie {
   labRecords!: EntityTable<LabRecord, 'id'>;
   medications!: EntityTable<MedicationRecord, 'id'>;
   vitals!: EntityTable<VitalRecord, 'id'>;
+  symptoms!: EntityTable<SymptomRecord, 'id'>;
+  vaccines!: EntityTable<VaccineRecord, 'id'>;
+  feverMedLogs!: EntityTable<FeverMedLog, 'id'>;
   appSettings!: EntityTable<AppSetting, 'key'>;
 
   constructor() {
@@ -30,6 +36,22 @@ export class MediPouchDb extends Dexie {
       vitals: 'id, memberId, measuredAt, type',
       appSettings: 'key',
     });
+    // V3：新增症状/疫苗/退烧用药表；旧成员无损补默认手术/输血史数组
+    this.version(2)
+      .stores({
+        symptoms: 'id, memberId, recordedAt',
+        vaccines: 'id, memberId, dueDate, status',
+        feverMedLogs: 'id, memberId, medClass, takenAt',
+      })
+      .upgrade((tx) =>
+        tx
+          .table<MemberPouch>('members')
+          .toCollection()
+          .modify((member) => {
+            member.surgeries ??= [];
+            member.transfusions ??= [];
+          }),
+      );
   }
 }
 

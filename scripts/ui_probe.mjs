@@ -4,13 +4,16 @@
  *
  * Covers:
  *  - ShelfHome / PouchDetail / CaptureFlow / HospitalHub on 390x844 and 1280x800
- *  - Demo 1 duplicate-drug alert and the 30s Patient Summary view
+ *  - Settings drawer (backup / BYOK / data management) from the shelf gear icon
+ *  - Manual-entry CDSS duplicate-drug interception and the 30s Patient Summary view
+ *  - Trend sparkline presence + high-res PNG export download
+ *  - >=1024px engine perspective panel visibility and member linkage
  *  - consoleErrors / pageErrors === 0, scrollWidth <= innerWidth, first pouch card top <= 220
  *  - PWA manifest + service worker + precache presence (offline reload as an extra check)
  *  - Screenshots saved to artifacts/probe/
  */
 import { spawn } from 'node:child_process';
-import { mkdirSync, rmSync, existsSync } from 'node:fs';
+import { mkdirSync, rmSync, existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
@@ -144,7 +147,36 @@ async function main() {
     );
     check('首卡片 getBoundingClientRect().top <= 220', firstTop <= 220, `firstPouchTop=${firstTop}`);
     await assertNoOverflow(page, 'ShelfHome 390');
+    const shelfText = await page.locator('body').innerText();
+    check(
+      '首页无演示/快速体验文案',
+      !shelfText.includes('演示') &&
+        !shelfText.includes('一键体验') &&
+        !shelfText.includes('快速体验'),
+    );
+    check('V3 首页零大字开关', !shelfText.includes('大字'));
+    check(
+      'V3 宝宝袋疫苗倒计时徽章',
+      /天后打疫苗|今天打疫苗/.test(shelfText),
+    );
     await page.screenshot({ path: path.join(ARTIFACTS, '01_shelf_390.png') });
+
+    // ---------- 1b. Settings drawer (gear icon) ----------
+    await page.locator('[data-settings-open]').click();
+    await page.locator('[data-settings-drawer]').waitFor({ state: 'visible' });
+    const drawerText = await page.locator('[data-settings-drawer]').innerText();
+    check(
+      '设置抽屉收纳备份/BYOK/数据管理',
+      drawerText.includes('加密备份与家人迁移') &&
+        drawerText.includes('个人 API Key') &&
+        drawerText.includes('数据管理') &&
+        drawerText.includes('恢复默认档案') &&
+        drawerText.includes('清空全部数据'),
+    );
+    await page.screenshot({ path: path.join(ARTIFACTS, '08_settings_drawer_390.png') });
+    await page.locator('[data-settings-close]').click();
+    await page.locator('[data-settings-drawer]').waitFor({ state: 'detached' });
+    check('设置抽屉可正常关闭', true);
 
     // ---------- 2. PWA manifest / service worker / precache ----------
     const manifest = await page.evaluate(async () => {
@@ -253,30 +285,104 @@ async function main() {
     await assertNoOverflow(page, 'PouchDetail 390');
     await page.screenshot({ path: path.join(ARTIFACTS, '02_pouch_detail_390.png') });
 
+    // ---------- 3b. V3: 爸爸饮食禁忌卡 + 症状日记 tab ----------
+    await page.getByRole('button', { name: '在吃什么药', exact: true }).click();
+    await page.getByText('⚠️ 长辈服药饮食与行为禁忌').waitFor({ state: 'visible' });
+    const medsText = await page.locator('body').innerText();
+    check(
+      'V3 爸爸禁忌卡含立普妥忌西柚/络活喜防头晕',
+      medsText.includes('立普妥') && medsText.includes('西柚') && medsText.includes('络活喜'),
+    );
+    await assertNoOverflow(page, 'PouchDetail 在吃药 390');
+    await page.screenshot({ path: path.join(ARTIFACTS, '09_dad_dietary_390.png') });
+    await page.getByRole('button', { name: '看病时间轴', exact: true }).click();
+    await page.locator('[data-timeline-switch]').getByRole('button', { name: '症状日记' }).click();
+    await page.getByRole('heading', { name: '症状日记' }).waitFor({ state: 'visible' });
+    check('V3 爸爸症状日记 tab 渲染', true);
+    await assertNoOverflow(page, 'PouchDetail 症状日记 390');
+
     await page.getByRole('button', { name: '返回档案架' }).first().click();
     await waitForShelf(page);
 
-    // ---------- 4. CaptureFlow + Demo 1 duplicate-drug alert ----------
+    // ---------- 3c. V3: 宝宝儿童守护面板（退烧冷却卡） ----------
+    await page.locator('[data-pouch-card]').filter({ hasText: '宝宝' }).click();
+    await page.getByText('看病时间轴', { exact: true }).waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: '在吃什么药', exact: true }).click();
+    await page.getByText('🧒 退烧安全锁').waitFor({ state: 'visible' });
+    const babyText = await page.locator('body').innerText();
+    check(
+      'V3 宝宝冷却倒计时 + 24h 次数可见',
+      babyText.includes('冷却中：还需等待') && babyText.includes('24h 已服 1/4 次'),
+    );
+    await assertNoOverflow(page, 'PouchDetail 宝宝 390');
+    await page.screenshot({ path: path.join(ARTIFACTS, '10_baby_pediatric_390.png') });
+    await page.getByRole('button', { name: '返回档案架' }).first().click();
+    await waitForShelf(page);
+
+    // ---------- 3d. V3: 查药/指南抽屉 + 实时家人冲突核对 ----------
+    await page.locator('[data-knowledge-open]').click();
+    await page.locator('[data-knowledge-modal]').waitFor({ state: 'visible' });
+    check('V3 查药/指南抽屉打开', true);
+    await page.locator('[data-drug-search]').fill('压氏达');
+    await page.locator('[data-drug-item]').first().click();
+    await page.locator('[data-safety-check]').click();
+    await page.locator('[data-check-red]').waitFor({ state: 'visible', timeout: 5000 });
+    const redText = await page.locator('[data-check-red]').innerText();
+    check(
+      'V3 压氏达×爸爸 → 红卡重复成分氨氯地平',
+      redText.includes('氨氯地平'),
+      redText.replace(/\s+/g, ' ').slice(0, 80),
+    );
+    await page.getByRole('button', { name: '返回药品列表' }).click();
+    await page.locator('[data-drug-search]').fill('阿莫仙');
+    await page.locator('[data-drug-item]').first().click();
+    await page.locator('[data-knowledge-modal]').getByRole('button', { name: '宝宝', exact: true }).click();
+    await page.locator('[data-safety-check]').click();
+    await page.locator('[data-check-red]').waitFor({ state: 'visible', timeout: 5000 });
+    const babyRedText = await page.locator('[data-check-red]').innerText();
+    check(
+      'V3 阿莫仙×宝宝 → 红卡青霉素类过敏',
+      babyRedText.includes('青霉素类'),
+      babyRedText.replace(/\s+/g, ' ').slice(0, 80),
+    );
+    await assertNoOverflow(page, '查药抽屉 390');
+    await page.screenshot({ path: path.join(ARTIFACTS, '11_knowledge_check_390.png') });
+    await page.locator('[data-knowledge-modal]').getByRole('button', { name: '关闭', exact: true }).click();
+    await page.locator('[data-knowledge-modal]').waitFor({ state: 'detached' });
+
+    // ---------- 4. CaptureFlow manual entry + real-time CDSS interception ----------
     await page.locator('nav[aria-label="主导航"] button').nth(1).click();
-    await page.getByText('一键体验', { exact: true }).waitFor({ state: 'visible' });
-    check('CaptureFlow 渲染演示入口', true);
+    await page.getByText('拍照 / 上传化验单或体检 PDF', { exact: true }).waitFor({ state: 'visible' });
+    const fileAccept = await page.locator('input[type=file]').getAttribute('accept');
+    check('V3 拍照页支持 PDF 上传', fileAccept === 'image/*,application/pdf', String(fileAccept));
+    const captureText = await page.locator('body').innerText();
+    check(
+      '拍照页无演示入口（聚焦真实录入流程）',
+      !captureText.includes('一键体验') && !captureText.includes('演示样例'),
+    );
     await assertNoOverflow(page, 'CaptureFlow 390');
     await page.screenshot({ path: path.join(ARTIFACTS, '03_capture_390.png') });
 
-    const demoStartedAt = Date.now();
-    await page.getByRole('button', { name: /试拍「压氏达」药盒/ }).click();
+    const cdssStartedAt = Date.now();
+    await page.getByRole('button', { name: '跳过拍照，手动录入' }).click();
+    await page.getByRole('button', { name: '药盒信息' }).click();
+    await page.getByPlaceholder('如 络活喜').fill('压氏达');
     const alert = page.locator('[role="alert"]').filter({ hasText: '氨氯地平' }).first();
     await alert.waitFor({ state: 'visible', timeout: 5000 });
     const alertText = await alert.innerText();
-    const demoElapsed = Date.now() - demoStartedAt;
+    const cdssElapsed = Date.now() - cdssStartedAt;
     check(
-      'Demo1 触发重复用药拦截（氨氯地平 critical）',
+      '手动录入触发重复用药拦截（氨氯地平 critical）',
       alertText.includes('拦截') && alertText.includes('氨氯地平'),
-      `elapsed=${demoElapsed}ms`,
+      `elapsed=${cdssElapsed}ms`,
     );
-    check('Demo1 展示「演示样例」徽章', (await page.getByText('演示样例').count()) > 0);
-    await assertNoOverflow(page, 'CaptureFlow Demo1 HITL 390');
-    await page.screenshot({ path: path.join(ARTIFACTS, '04_demo1_duplicate_alert_390.png') });
+    const blockedButton = page.getByRole('button', { name: /已拦截/ });
+    check(
+      'critical 拦截时保存按钮禁用',
+      (await blockedButton.count()) > 0 && (await blockedButton.isDisabled()),
+    );
+    await assertNoOverflow(page, 'CaptureFlow CDSS HITL 390');
+    await page.screenshot({ path: path.join(ARTIFACTS, '04_cdss_duplicate_alert_390.png') });
 
     // ---------- 5. HospitalHub Patient Summary (390x844) ----------
     await gotoHospitalSummary(page);
@@ -288,18 +394,91 @@ async function main() {
         summaryText.includes('高血压') &&
         summaryText.includes('络活喜'),
     );
+    check(
+      '去医院页已净化（无备份/BYOK 卡片）',
+      !summaryText.includes('加密备份与迁移') && !summaryText.includes('个人 API Key'),
+    );
+    const sparkline = page.locator('[data-trend-sparkline]').first();
+    await sparkline.waitFor({ state: 'visible', timeout: 5000 });
+    const sparklineInfo = await sparkline.evaluate((el) => ({
+      circles: el.querySelectorAll('circle').length,
+      dashed: el.querySelectorAll('line[stroke-dasharray]').length,
+    }));
+    check(
+      '趋势提醒内嵌 Sparkline（3 数据点 + 参考上限虚线）',
+      sparklineInfo.circles >= 3 && sparklineInfo.dashed >= 1,
+      `circles=${sparklineInfo.circles} dashed=${sparklineInfo.dashed}`,
+    );
     await assertNoOverflow(page, 'HospitalHub 390');
     await page.screenshot({ path: path.join(ARTIFACTS, '05_hospital_summary_390.png') });
 
-    // ---------- 6. 1280x800 ----------
+    // PNG export must download and contain the tall summary (sparkline included).
+    const [download] = await Promise.all([
+      page.waitForEvent('download', { timeout: 30000 }),
+      page.locator('[data-png-export]').click(),
+    ]);
+    const exportPath = path.join(ARTIFACTS, 'summary_export.png');
+    await download.saveAs(exportPath);
+    const pngBytes = statSync(exportPath).size;
+    const pngBuf = readFileSync(exportPath);
+    const pngWidth = pngBuf.readUInt32BE(16);
+    const pngHeight = pngBuf.readUInt32BE(20);
+    check(
+      '保存高清长图 PNG 下载成功（2x 高清、含完整一页纸）',
+      pngBytes > 20000 && pngWidth >= 700 && pngHeight >= 1200,
+      `bytes=${pngBytes} size=${pngWidth}x${pngHeight}`,
+    );
+
+    // ---------- 6. 1280x800 wide-screen engine perspective ----------
     await page.setViewportSize(DESKTOP);
     await page.goto(`${BASE}/`, { waitUntil: 'domcontentloaded' });
     await waitForShelf(page);
     await assertNoOverflow(page, 'ShelfHome 1280');
+    const enginePanel = page.locator('[data-engine-panel]');
+    check('宽屏显示确定性引擎透视台', await enginePanel.isVisible());
+    const engineText = await enginePanel.innerText();
+    check(
+      '透视台含快照/CDSS/RAG 三区块与 0 幻觉标语',
+      engineText.includes('DeterministicSnapshot') &&
+        engineText.includes('CDSS') &&
+        engineText.includes('RAG') &&
+        engineText.includes('0 大模型幻觉'),
+    );
     await page.screenshot({ path: path.join(ARTIFACTS, '06_shelf_1280.png') });
+
     await gotoHospitalSummary(page);
     await assertNoOverflow(page, 'HospitalHub 1280');
+    const engineMemberBefore = await page.locator('[data-engine-member]').innerText();
+    await page.locator('[data-member-pill="m_mom"]').click();
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[data-engine-member]')?.textContent?.includes('妈妈'),
+      null,
+      { timeout: 5000 },
+    );
+    check(
+      '透视台实时联动成员切换（爸爸 → 妈妈）',
+      engineMemberBefore.includes('爸爸'),
+      `before=${engineMemberBefore.replace(/\s+/g, ' ')}`,
+    );
+    const cdssRuleCount = await page.locator('[data-cdss-rule]').count();
+    const ragHitsText = await page.locator('[data-rag-hits]').innerText();
+    check(
+      '透视台展示 3 条 CDSS 规则与 RAG 命中数',
+      cdssRuleCount === 3 && /最近检索命中/.test(ragHitsText),
+      `rules=${cdssRuleCount}`,
+    );
     await page.screenshot({ path: path.join(ARTIFACTS, '07_hospital_1280.png') });
+
+    // Collapse / expand the perspective panel.
+    await page.locator('[data-engine-collapse]').click();
+    check(
+      '透视台可折叠',
+      (await page.locator('[data-engine-member]').count()) === 0,
+    );
+    await page.locator('[data-engine-collapse]').click();
+    await page.locator('[data-engine-member]').waitFor({ state: 'visible' });
+    check('透视台可重新展开', true);
 
     // ---------- 7. Console / page errors ----------
     check('consoleErrors === 0', consoleErrors.length === 0, `count=${consoleErrors.length}`);

@@ -16,7 +16,7 @@ interface PinModalProps {
   open: boolean;
   memberName: string;
   pinHash: string;
-  /** 演示档案提示「演示密码 1234」 */
+  /** 默认档案提示「初始密码 1234」 */
   demoHint?: boolean;
   onClose: () => void;
   onSuccess: () => void;
@@ -156,7 +156,7 @@ export default function PinModal({
         </div>
 
         {demoHint && (
-          <p className="mt-3 text-center text-[11px] text-slate-400">演示密码 1234</p>
+          <p className="mt-3 text-center text-[11px] text-slate-400">初始密码 1234</p>
         )}
       </div>
     </div>

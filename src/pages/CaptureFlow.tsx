@@ -10,10 +10,8 @@ import {
   AlertTriangle,
   Camera,
   ChevronLeft,
-  FlaskConical,
   Loader2,
   PenLine,
-  Pill,
   Plus,
   ShieldAlert,
   Trash2,
@@ -24,9 +22,14 @@ import PiiRedactCanvas, {
 import { db } from '../db/dexieDb';
 import { checkMedicationSafety, resolveDrugEntry } from '../engine/cdssChecker';
 import { resolveLabRef } from '../engine/labEvaluator';
+import {
+  parsePdfReport,
+  type PdfParseResult,
+} from '../engine/pdfReportParser';
 import { buildTrendAlerts } from '../engine/trendAnalyzer';
 import {
   AiError,
+  pdfLabExtract,
   visionExtract,
   type CaptureDocType,
   type VisionExtractResult,
@@ -40,8 +43,7 @@ import type {
   VisitRecord,
 } from '../types';
 
-type Step = 'start' | 'redact' | 'extracting' | 'hitl';
-type DemoKind = 'duplicate_drug' | 'lab_report';
+type Step = 'start' | 'redact' | 'pdf_preview' | 'extracting' | 'hitl';
 type Slot = 'morning' | 'noon' | 'evening' | 'bedtime';
 
 interface DrugForm {
@@ -196,14 +198,6 @@ function Field({
   );
 }
 
-function DemoBadge() {
-  return (
-    <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[11px] font-medium text-violet-700">
-      演示样例
-    </span>
-  );
-}
-
 function SafetyBanner({ alert }: { alert: SafetyAlert }) {
   const critical = alert.severity === 'critical';
   return (
@@ -226,16 +220,16 @@ function SafetyBanner({ alert }: { alert: SafetyAlert }) {
 
 interface CaptureFlowProps {
   members: MemberPouch[];
-  initialDemo?: DemoKind;
   onBack: () => void;
   onSaved: (memberId: string) => void;
+  onMemberChange?: (memberId: string) => void;
 }
 
 export default function CaptureFlow({
   members,
-  initialDemo,
   onBack,
   onSaved,
+  onMemberChange,
 }: CaptureFlowProps) {
   const [memberId, setMemberId] = useState(members[0]?.id ?? '');
   const [step, setStep] = useState<Step>('start');
@@ -243,7 +237,6 @@ export default function CaptureFlow({
   const [maskedImage, setMaskedImage] = useState<string | null>(null);
   const [docType, setDocType] = useState<CaptureDocType>('lab_report');
   const [manual, setManual] = useState(false);
-  const [isDemo, setIsDemo] = useState(false);
   const [lowConf, setLowConf] = useState<string[]>([]);
   const [confidence, setConfidence] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -254,8 +247,9 @@ export default function CaptureFlow({
   const [visitForm, setVisitForm] = useState<VisitForm>(emptyVisitForm);
   const [activeMeds, setActiveMeds] = useState<MedicationRecord[]>([]);
   const [memberLabs, setMemberLabs] = useState<LabRecord[]>([]);
+  const [pdfResult, setPdfResult] = useState<PdfParseResult | null>(null);
+  const [extractingLabel, setExtractingLabel] = useState('正在识别单据…');
   const redactRef = useRef<PiiRedactCanvasHandle>(null);
-  const demoStartedRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const member = members.find((m) => m.id === memberId);
@@ -264,6 +258,10 @@ export default function CaptureFlow({
   useEffect(() => {
     if (!memberId && members[0]) setMemberId(members[0].id);
   }, [members, memberId]);
+
+  useEffect(() => {
+    if (memberId) onMemberChange?.(memberId);
+  }, [memberId, onMemberChange]);
 
   useEffect(() => {
     let cancelled = false;
@@ -281,53 +279,6 @@ export default function CaptureFlow({
       cancelled = true;
     };
   }, [memberId]);
-
-  const startDemo = useCallback(
-    (kind: DemoKind) => {
-      const dad = members.find((m) => m.id === 'm_dad') ?? members[0];
-      if (!dad) return;
-      setMemberId(dad.id);
-      setIsDemo(true);
-      setManual(false);
-      setLowConf([]);
-      setConfidence(null);
-      setError(null);
-      setFormError(null);
-      setMaskedImage(null);
-      if (kind === 'duplicate_drug') {
-        setDocType('drug_box');
-        setDrugForm({
-          brandName: '压氏达',
-          genericName: '苯磺酸氨氯地平片',
-          activeIngredients: '氨氯地平',
-          dosage: '5mg 每次1片',
-          frequency: '每日1次 早餐后',
-          scheduleType: 'regular',
-          timeSlots: ['morning'],
-          startDate: todayStr(),
-        });
-      } else {
-        setDocType('lab_report');
-        setLabForm({
-          testDate: todayStr(),
-          hospital: '市第三人民医院',
-          title: '生化检查',
-          items: [
-            { rawName: 'FBG', value: '6.3', unit: 'mmol/L', refLow: '', refHigh: '' },
-          ],
-        });
-      }
-      setStep('hitl');
-    },
-    [members],
-  );
-
-  useEffect(() => {
-    if (initialDemo && !demoStartedRef.current && members.length > 0) {
-      demoStartedRef.current = true;
-      startDemo(initialDemo);
-    }
-  }, [initialDemo, members, startDemo]);
 
   const isLow = useCallback(
     (key: string) => lowConf.includes(key),
@@ -420,6 +371,7 @@ export default function CaptureFlow({
     }
     setMaskedImage(masked);
     setError(null);
+    setExtractingLabel('正在识别单据…');
     setStep('extracting');
     try {
       const result = await visionExtract(masked, 'auto');
@@ -436,7 +388,6 @@ export default function CaptureFlow({
 
   const enterManual = useCallback((type?: CaptureDocType) => {
     setManual(true);
-    setIsDemo(false);
     setLowConf([]);
     setConfidence(null);
     setError(null);
@@ -451,6 +402,26 @@ export default function CaptureFlow({
   }, []);
 
   const handleFile = useCallback(async (file: File) => {
+    const isPdf =
+      file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+    if (isPdf) {
+      setError(null);
+      setManual(false);
+      setRawImage(null);
+      setMaskedImage(null);
+      setPdfResult(null);
+      setExtractingLabel('正在本地解析 PDF（原件不上传）…');
+      setStep('extracting');
+      try {
+        const result = await parsePdfReport(file);
+        setPdfResult(result);
+        setStep('pdf_preview');
+      } catch {
+        setError('PDF 解析失败，请确认文件未加密损坏，或转为手动录入');
+        setStep('start');
+      }
+      return;
+    }
     try {
       const dataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
@@ -459,7 +430,7 @@ export default function CaptureFlow({
         reader.readAsDataURL(file);
       });
       setRawImage(dataUrl);
-      setIsDemo(false);
+      setPdfResult(null);
       setManual(false);
       setError(null);
       setStep('redact');
@@ -467,6 +438,63 @@ export default function CaptureFlow({
       setError('图片读取失败，请重新选择');
     }
   }, []);
+
+  /** PDF 批量提取：仅发送已脱敏文本 / 渲染页图，进入多行 HITL 核对。 */
+  const runPdfExtract = useCallback(async () => {
+    if (!pdfResult) return;
+    setError(null);
+    setExtractingLabel('正在批量提取化验项目…');
+    setStep('extracting');
+    try {
+      const result = await pdfLabExtract(
+        pdfResult.isScanned
+          ? { pageImagesBase64: pdfResult.pageImagesBase64 }
+          : { redactedText: pdfResult.redactedText },
+      );
+      const low = new Set<string>();
+      if (result.testDate == null) low.add('testDate');
+      if (result.hospital == null) low.add('hospital');
+      if (result.title == null) low.add('title');
+      const items: LabItemForm[] = result.items.map((item, index) => {
+        if (!item.rawName) low.add(`items[${index}].rawName`);
+        if (item.value == null) low.add(`items[${index}].value`);
+        if (!item.unit) low.add(`items[${index}].unit`);
+        return {
+          rawName: item.rawName ?? '',
+          value: asNumberText(item.value),
+          unit: item.unit ?? '',
+          refLow: asNumberText(item.refLow),
+          refHigh: asNumberText(item.refHigh),
+        };
+      });
+      result.lowConfidenceIndices.forEach((index) => {
+        if (items[index]) low.add(`items[${index}].value`);
+      });
+      if (items.length === 0) low.add('items');
+      setDocType('lab_report');
+      setConfidence(null);
+      setManual(false);
+      setFormError(null);
+      setLabForm({
+        testDate: result.testDate ?? '',
+        hospital: result.hospital ?? '',
+        title: result.title ?? '体检报告',
+        items:
+          items.length > 0
+            ? items
+            : [{ rawName: '', value: '', unit: '', refLow: '', refHigh: '' }],
+      });
+      setLowConf([...low]);
+      setStep('hitl');
+    } catch (err) {
+      setError(
+        err instanceof AiError
+          ? err.message
+          : '批量提取失败，请重试，或转为手动录入',
+      );
+      setStep('pdf_preview');
+    }
+  }, [pdfResult]);
 
   /** 药盒 HITL：实时确定性 CDSS（重复成分 / DDI / 过敏），先于保存呈现。 */
   const drugAlerts: SafetyAlert[] = useMemo(() => {
@@ -572,7 +600,6 @@ export default function CaptureFlow({
       title: labForm.title.trim() || '化验报告',
       items,
       imageBase64: maskedImage ?? undefined,
-      isDemo: isDemo || undefined,
     };
     await db.labRecords.put(record);
     onSaved(memberId);
@@ -632,49 +659,10 @@ export default function CaptureFlow({
           <ChevronLeft size={22} />
         </button>
         <h1 className="truncate text-lg font-bold text-slate-900">拍一张</h1>
-        {isDemo && step === 'hitl' && <DemoBadge />}
       </header>
 
       {step === 'start' && (
         <div className="mt-2 space-y-4">
-          <section className="rounded-2xl bg-white p-3 shadow-sm ring-1 ring-slate-200/70">
-            <p className="text-sm font-bold text-slate-800">一键体验</p>
-            <div className="mt-2 space-y-2">
-              <button
-                type="button"
-                onClick={() => startDemo('duplicate_drug')}
-                className="flex min-h-11 w-full items-center gap-3 rounded-xl bg-red-50 px-3 py-2.5 text-left ring-1 ring-red-100 active:bg-red-100"
-              >
-                <Pill size={20} className="shrink-0 text-red-500" />
-                <span className="min-w-0 flex-1">
-                  <span className="block text-sm font-semibold text-slate-800">
-                    试拍「压氏达」药盒
-                  </span>
-                  <span className="block text-xs text-slate-500">
-                    爸爸 · 重复用药拦截（氨氯地平）
-                  </span>
-                </span>
-                <DemoBadge />
-              </button>
-              <button
-                type="button"
-                onClick={() => startDemo('lab_report')}
-                className="flex min-h-11 w-full items-center gap-3 rounded-xl bg-amber-50 px-3 py-2.5 text-left ring-1 ring-amber-100 active:bg-amber-100"
-              >
-                <FlaskConical size={20} className="shrink-0 text-amber-500" />
-                <span className="min-w-0 flex-1">
-                  <span className="block text-sm font-semibold text-slate-800">
-                    试拍跨院化验单
-                  </span>
-                  <span className="block text-xs text-slate-500">
-                    爸爸 · 空腹血糖上升趋势预警
-                  </span>
-                </span>
-                <DemoBadge />
-              </button>
-            </div>
-          </section>
-
           <section className="rounded-2xl bg-white p-3 shadow-sm ring-1 ring-slate-200/70">
             <p className="text-sm font-bold text-slate-800">存入哪个档案袋</p>
             <div className="mt-2 flex flex-wrap gap-2">
@@ -703,8 +691,7 @@ export default function CaptureFlow({
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*"
-              capture="environment"
+              accept="image/*,application/pdf"
               className="hidden"
               onChange={(event) => {
                 const file = event.target.files?.[0];
@@ -718,9 +705,9 @@ export default function CaptureFlow({
               className="mt-3 flex min-h-[88px] w-full flex-col items-center justify-center gap-1 rounded-2xl border-2 border-dashed border-teal-300 bg-teal-50/60 text-teal-700 active:bg-teal-100"
             >
               <Camera size={26} />
-              <span className="text-sm font-bold">拍照 / 上传单据</span>
+              <span className="text-sm font-bold">拍照 / 上传化验单或体检 PDF</span>
               <span className="text-xs text-teal-600/80">
-                药盒 · 化验单 · 病历，自动识别
+                药盒 · 化验单 · 病历 · 体检 PDF，自动识别
               </span>
             </button>
             <button
@@ -740,7 +727,8 @@ export default function CaptureFlow({
           )}
 
           <p className="px-1 text-[11px] leading-4 text-slate-400">
-            上传前可涂抹姓名 / 证件号 / 就诊号；图片仅用于识别，服务器不留存。
+            上传前可涂抹姓名 / 证件号 / 就诊号；PDF 在本机解析并自动正则脱敏，原件不上传。
+            图片与脱敏文本仅用于识别，服务器不留存。
             仅作健康信息整理与科普，不构成临床诊断或处方建议。
           </p>
         </div>
@@ -793,10 +781,100 @@ export default function CaptureFlow({
         </div>
       )}
 
+      {step === 'pdf_preview' && pdfResult && (
+        <div className="mt-2 space-y-3">
+          {error && (
+            <div role="alert" className="rounded-2xl bg-red-50 p-3 ring-1 ring-red-100">
+              <p className="flex items-start gap-1.5 text-sm font-medium text-red-700">
+                <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+                {error}
+              </p>
+              <div className="mt-2 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => void runPdfExtract()}
+                  className="flex h-11 flex-1 items-center justify-center rounded-xl bg-red-600 text-sm font-semibold text-white active:bg-red-700"
+                >
+                  重试
+                </button>
+                <button
+                  type="button"
+                  onClick={() => enterManual('lab_report')}
+                  className="flex h-11 flex-1 items-center justify-center rounded-xl bg-white text-sm font-semibold text-slate-700 ring-1 ring-slate-200 active:bg-slate-50"
+                >
+                  转为手动录入
+                </button>
+              </div>
+            </div>
+          )}
+          <section className="rounded-2xl bg-white p-3 shadow-sm ring-1 ring-slate-200/70">
+            <p className="text-sm font-bold text-slate-800">
+              脱敏预览确认 · <span className="break-all">{pdfResult.fileName}</span>
+            </p>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[11px] text-teal-700 ring-1 ring-teal-200">
+                {pdfResult.isScanned
+                  ? `扫描件 · 已本地渲染前 ${pdfResult.pageImagesBase64.length} 页`
+                  : '文本 PDF · 已本地提取文字'}
+              </span>
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-500">
+                共 {pdfResult.pageCount} 页 · 原件不上传
+              </span>
+            </div>
+            {pdfResult.isScanned ? (
+              <div className="mt-2 space-y-2">
+                <p className="text-xs leading-5 text-amber-700">
+                  扫描件无法本地提取文字，将上传下方渲染页图。请确认图片中姓名 /
+                  证件号等隐私已遮挡，否则请重选文件或手动录入。
+                </p>
+                <div className="flex gap-2 overflow-x-auto">
+                  {pdfResult.pageImagesBase64.map((img, index) => (
+                    <img
+                      key={index}
+                      src={img}
+                      alt={`PDF 第 ${index + 1} 页渲染图`}
+                      className="h-40 shrink-0 rounded-lg ring-1 ring-slate-200"
+                    />
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="mt-2 space-y-2">
+                <p className="text-xs leading-5 text-slate-500">
+                  已自动脱敏：身份证号 / 手机号 / 姓名 / 住院号 / 体检号。
+                  请确认下方即将上传的文本不含隐私。
+                </p>
+                <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-xl bg-slate-50 p-2 text-xs leading-5 text-slate-700 ring-1 ring-slate-200/60">
+                  {pdfResult.redactedText}
+                </pre>
+              </div>
+            )}
+          </section>
+          <button
+            type="button"
+            onClick={() => void runPdfExtract()}
+            className="flex h-12 w-full items-center justify-center rounded-2xl bg-teal-600 text-[15px] font-bold text-white shadow-sm active:bg-teal-700"
+          >
+            确认脱敏无误，批量提取化验项目
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setPdfResult(null);
+              setError(null);
+              setStep('start');
+            }}
+            className="flex h-11 w-full items-center justify-center rounded-xl text-sm text-slate-600 active:bg-slate-100"
+          >
+            重选文件
+          </button>
+        </div>
+      )}
+
       {step === 'extracting' && (
         <div className="mt-16 flex flex-col items-center gap-3 text-center">
           <Loader2 size={36} className="animate-spin text-teal-500" />
-          <p className="text-sm font-semibold text-slate-700">正在识别单据…</p>
+          <p className="text-sm font-semibold text-slate-700">{extractingLabel}</p>
           <p className="text-xs text-slate-400">
             隐私信息已遮罩 · 识别结果需人工核对后才会保存
           </p>
@@ -810,7 +888,6 @@ export default function CaptureFlow({
               <p className="text-sm font-bold text-slate-800">
                 人工核对 · {DOC_TYPE_LABEL[docType]}
               </p>
-              {isDemo && <DemoBadge />}
               {confidence != null && (
                 <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-500">
                   识别置信度 {Math.round(confidence * 100)}%
