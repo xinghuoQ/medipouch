@@ -199,6 +199,8 @@ export interface FollowUpSummaryPayload {
   chiefComplaintAuto: string;
   /** 实际展示主诉：患者快捷编辑优先，否则用自动文案 */
   chiefComplaint: string;
+  /** V4.5-M3：场景专属首屏摘要（模块 02 置顶高亮带） */
+  sceneHeadline: string;
   timeline: FollowUpTimelineNode[];
   abnormalLabs: DeterministicSnapshot['labEvaluations'];
   trendAlerts: DeterministicSnapshot['trendAlerts'];
@@ -310,7 +312,7 @@ export function buildFollowUpSummary(
     .map((med) => med.startDate)
     .filter(Boolean)
     .sort();
-  const timeline: FollowUpTimelineNode[] = [
+  const timelineNodes: FollowUpTimelineNode[] = [
     {
       key: 'onset',
       label: '初诊/发病',
@@ -348,6 +350,16 @@ export function buildFollowUpSummary(
       date: toDateOnly(now),
       detail: '今天（自动生成）',
     },
+  ];
+  // V4.5-M3：时间轴严格按 ISO 日期升序（无日期节点靠后，本次复诊恒为末位）
+  const currentNode = timelineNodes[timelineNodes.length - 1];
+  const restNodes = timelineNodes.slice(0, -1);
+  const timeline: FollowUpTimelineNode[] = [
+    ...restNodes
+      .filter((node) => node.date)
+      .sort((a, b) => (a.date as string).localeCompare(b.date as string)),
+    ...restNodes.filter((node) => !node.date),
+    currentNode,
   ];
 
   // 04 核心指标：异常检验（同名去重取最新）+ 非稳定趋势
@@ -447,12 +459,46 @@ export function buildFollowUpSummary(
     .filter((advice): advice is string => Boolean(advice))
     .slice(0, 2);
 
+  // V4.5-M3：场景专属首屏摘要块（模块 02 置顶，切场景立即可见差异）
+  let sceneHeadline: string;
+  if (scene === 'pediatric') {
+    const peak =
+      feverCurve.length > 0
+        ? Math.max(...feverCurve.map((point) => point.temperature))
+        : null;
+    const parts = [
+      peak != null ? `近 7 天峰值体温 ${peak}℃` : '近 7 天无体温记录',
+      ...antipyreticStatus.map(
+        (status) =>
+          `${status.medClass === 'ibuprofen' ? '布洛芬' : '对乙酰氨基酚'} 24h 已用 ${status.dosesLast24h}/${status.maxDosesPer24h} 次${status.canTakeNow ? '·可用' : '·锁定'}`,
+      ),
+    ];
+    if (nextVaccine) {
+      parts.push(`${nextVaccine.daysLeft} 天后接种${nextVaccine.vaccineName}`);
+    }
+    sceneHeadline = parts.join(' · ');
+  } else if (scene === 'dermatology') {
+    const skinNames = [...new Set(recent.map((item) => item.symptomName))].slice(0, 3);
+    sceneHeadline =
+      skinNames.length > 0
+        ? `近 7 天皮肤相关症状：${skinNames.join('、')} · 下方身体图标注患处`
+        : '暂无皮肤症状日记 · 下方身体图标注患处与皮疹表现';
+  } else {
+    sceneHeadline =
+      trendAlerts.length > 0
+        ? trendAlerts[0].summary
+        : abnormalLabs.length > 0
+          ? `近期 ${abnormalLabs.length} 项指标异常 · 趋势平稳`
+          : '慢病核心指标平稳 · 暂无异常趋势';
+  }
+
   return {
     scene,
     generatedAt: now.toISOString(),
     member: { ...snapshot.member, relation: member.relation, bloodType: member.bloodType },
     chiefComplaintAuto,
     chiefComplaint,
+    sceneHeadline,
     timeline,
     abnormalLabs,
     trendAlerts,

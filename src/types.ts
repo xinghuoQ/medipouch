@@ -13,7 +13,6 @@ export interface MemberPouch {
   allergies: string[];
   chronicConditions: string[];
   emergencyContact?: { name: string; phone: string };
-  pinHash?: string;
   isDemo?: boolean;
   surgeries?: string[];
   transfusions?: string[];
@@ -173,8 +172,10 @@ export interface MedicareImportedVisit {
 export interface DietaryWarningItem {
   drugName: string;
   genericName: string;
+  /** V4.5-M4：语义合并后涉及的全部药物品牌名 */
+  drugNames: string[];
   warning: string;
-  severity: 'critical' | 'warning';
+  severity: 'critical' | 'caution';
 }
 
 export interface SafetyAlert {

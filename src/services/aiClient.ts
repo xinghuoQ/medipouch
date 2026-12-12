@@ -15,6 +15,8 @@ export interface RagSnippet {
   title: string;
   sourceName: string;
   content: string;
+  /** V5：结构化引用标签（[指南#id] / [说明书:药名]），供 LLM 原样附注。 */
+  citationTag?: string;
 }
 
 export type AiErrorKind = 'network' | 'missing_key' | 'rate_limit' | 'server';
@@ -153,20 +155,59 @@ export interface ChatStreamOptions {
   signal?: AbortSignal;
 }
 
-/** Action 2：SSE 流式解读 / RAG 问答（data: {"delta"} 帧，[DONE] 结束）。 */
-export async function chatStream(options: ChatStreamOptions): Promise<void> {
+/** JSON 完整回答分块平滑渲染（与 SSE 增量视觉一致）。 */
+async function emitSmooth(text: string, options: ChatStreamOptions): Promise<void> {
+  for (let i = 0; i < text.length; i += 8) {
+    if (options.signal?.aborted) return;
+    options.onDelta(text.slice(i, i + 8));
+    await new Promise((resolve) => setTimeout(resolve, 24));
+  }
+}
+
+/** 空流兜底：以 stream:false 重试一次，代理返回快速 JSON。 */
+async function chatJsonFallback(
+  payload: Record<string, unknown>,
+  options: ChatStreamOptions,
+): Promise<void> {
   let res: Response;
   try {
     res = await fetch('/api/ai-proxy', {
       method: 'POST',
       headers: await buildHeaders(),
-      body: JSON.stringify({
-        action: 'chat_stream',
-        mode: options.mode,
-        userQuery: options.userQuery,
-        snapshot: options.snapshot,
-        ragSnippets: options.ragSnippets,
-      }),
+      body: JSON.stringify({ ...payload, stream: false }),
+      signal: options.signal,
+    });
+  } catch {
+    if (options.signal?.aborted) return;
+    throw new AiError('network', '网络连接失败，请检查网络后重试');
+  }
+  if (!res.ok) throw await toAiError(res);
+  const data = (await res.json().catch(() => null)) as {
+    answer?: string;
+    message?: string;
+  } | null;
+  if (data?.answer) {
+    await emitSmooth(data.answer, options);
+    return;
+  }
+  throw new AiError('server', data?.message ?? 'AI 服务未返回内容，请重试');
+}
+
+/** Action 2：SSE 流式解读 / RAG 问答（data: {"delta"} 帧，[DONE] 结束）。 */
+export async function chatStream(options: ChatStreamOptions): Promise<void> {
+  const payload = {
+    action: 'chat_stream',
+    mode: options.mode,
+    userQuery: options.userQuery,
+    snapshot: options.snapshot,
+    ragSnippets: options.ragSnippets,
+  };
+  let res: Response;
+  try {
+    res = await fetch('/api/ai-proxy', {
+      method: 'POST',
+      headers: await buildHeaders(),
+      body: JSON.stringify(payload),
       signal: options.signal,
     });
   } catch (err) {
@@ -174,12 +215,24 @@ export async function chatStream(options: ChatStreamOptions): Promise<void> {
     throw new AiError('network', '网络连接失败，请检查网络后重试');
   }
   if (!res.ok) throw await toAiError(res);
+
+  // 代理快速 JSON 返回（兼容路径）→ 分块平滑渲染
+  if ((res.headers.get('Content-Type') ?? '').includes('application/json')) {
+    const data = (await res.json()) as { answer?: string; message?: string };
+    if (data.answer) {
+      await emitSmooth(data.answer, options);
+      return;
+    }
+    throw new AiError('server', data.message ?? 'AI 服务未返回内容，请重试');
+  }
   if (!res.body) throw new AiError('server', 'AI 服务未返回流式内容，请重试');
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
-  for (;;) {
+  let received = false;
+  let streamDone = false;
+  while (!streamDone) {
     const { done, value } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
@@ -190,16 +243,26 @@ export async function chatStream(options: ChatStreamOptions): Promise<void> {
       sepIndex = buffer.indexOf('\n\n');
       for (const line of frame.split('\n')) {
         if (!line.startsWith('data:')) continue;
-        const payload = line.slice(5).trim();
-        if (payload === '[DONE]') return;
+        const payloadLine = line.slice(5).trim();
+        if (payloadLine === '[DONE]') {
+          streamDone = true;
+          break;
+        }
         try {
-          const parsed = JSON.parse(payload) as { delta?: string; message?: string };
-          if (parsed.delta) options.onDelta(parsed.delta);
-          else if (parsed.message) throw new AiError('server', parsed.message);
+          const parsed = JSON.parse(payloadLine) as { delta?: string; message?: string };
+          if (parsed.delta) {
+            received = true;
+            options.onDelta(parsed.delta);
+          } else if (parsed.message) throw new AiError('server', parsed.message);
         } catch (err) {
           if (err instanceof AiError) throw err;
         }
       }
+      if (streamDone) break;
     }
+  }
+  // 空流（SSE 被缓冲/吞掉且无显式错误帧）→ 快速 JSON 重试一次
+  if (!received && !options.signal?.aborted) {
+    await chatJsonFallback(payload, options);
   }
 }

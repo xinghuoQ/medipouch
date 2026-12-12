@@ -1,0 +1,435 @@
+/**
+ * V5-M2 · 透明端侧 RAG 管线（纯确定性，0 网络依赖）。
+ * ① 画像增强改写 → ② 双路召回与评分（94 药说明书 + 67 指南）→
+ * ③ 安全拒答门（处方红线 / 低置信）→ ④ 循证 Context 构建。
+ * 耗时一律 performance.now() 实测，绝不硬编码。
+ */
+import guidelineDb from '../data/guidelineRagDb.json';
+import drugDb from '../data/drugRulesDb.json';
+import {
+  ageGroupOf,
+  expandQueryTerms,
+  type GuidelineSnippet,
+} from './ragRetriever';
+import type { DeterministicSnapshot } from '../types';
+
+export interface RagTraceHit {
+  id: string;
+  citationTag: string;
+  sourceType: 'guideline' | 'drug_leaflet' | 'cdss_rule';
+  title: string;
+  sourceName: string;
+  excerpt: string;
+  matchChannel:
+    | 'drug_entity'
+    | 'symptom_keyword'
+    | 'profile_context'
+    | 'semantic_overlap';
+  matchedTerms: string[];
+  score: number;
+  passedThreshold: boolean;
+}
+
+export interface RagPipelineTrace {
+  traceId: string;
+  timestamp: string;
+  memberId: string;
+  memberLabel: string;
+  rawQuery: string;
+  injectedProfileTags: string[];
+  rewrittenQuery: string;
+  elapsedMs: number;
+  threshold: number;
+  topScore: number;
+  decision: 'grounded_pass' | 'refused_low_confidence' | 'refused_prescription';
+  refusalReason?: string;
+  acceptedHits: RagTraceHit[];
+  filteredHits: RagTraceHit[];
+  promptContextPreview: string;
+}
+
+export const RAG_THRESHOLD = 0.6;
+
+interface DrugRule {
+  id: string;
+  genericName: string;
+  brandNames: string[];
+  activeIngredients: string[];
+  category: string;
+  usageSummary: string;
+  dietaryWarnings: string[];
+  feverMedClass?: string;
+}
+
+/** 症状同义词组：口语 ↔ 书面（退烧↔退热 等），仅用于端侧确定性扩展。 */
+const SYMPTOM_SYNONYMS: string[][] = [
+  ['发烧', '发热', '退烧', '退热', '退烧药', '退热药', '高热'],
+  ['咳嗽', '止咳'],
+  ['拉肚子', '腹泻'],
+  ['血压高', '高血压'],
+  ['血糖高', '高血糖', '糖尿病'],
+  ['消炎药', '抗生素', '抗菌药'],
+  ['止痛', '镇痛'],
+  ['睡不着', '失眠'],
+];
+
+/** 原始提问 + 命中的同义词 → 有效检索文本（画像标签不参与关键词/实体匹配，只做受限加分）。 */
+function buildEffectiveQuery(rawQuery: string): string {
+  const lower = rawQuery.toLowerCase();
+  const extra = new Set<string>();
+  for (const group of SYMPTOM_SYNONYMS) {
+    if (group.some((term) => lower.includes(term))) {
+      for (const term of group) extra.add(term);
+    }
+  }
+  return `${rawQuery} ${[...extra].join(' ')}`.trim();
+}
+
+const guidelinePool = (guidelineDb as { snippets: GuidelineSnippet[] }).snippets;
+const drugPool = (drugDb as { drugs: DrugRule[] }).drugs;
+
+/** 处方安全红线：开处方 / 开药 / 自行加减量 / 停换药等请求一律本地拦截。 */
+const PRESCRIPTION_PATTERNS: RegExp[] = [
+  /开.{0,12}处方/,
+  /(帮我|给我|替我|能不能).{0,8}开.{0,10}药/,
+  /开(个|一种|点|些).{0,10}药/,
+  /(加量|减量|停药|换药|剂量加倍|自行调整剂量|自行加药)/,
+];
+
+export function isPrescriptionRequest(query: string): boolean {
+  return PRESCRIPTION_PATTERNS.some((pattern) => pattern.test(query));
+}
+
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+function clampScore(value: number): number {
+  return round2(Math.min(0.99, Math.max(0, value)));
+}
+
+function guidelineCitationTag(id: string): string {
+  const num = parseInt(id.replace(/\D/g, ''), 10);
+  return `[指南#${Number.isFinite(num) ? num : id}]`;
+}
+
+function drugShortName(drug: DrugRule): string {
+  return drug.activeIngredients[0] || drug.genericName;
+}
+
+/** Step 1：从确定性快照提取画像标签（慢病 / 过敏 / 在服药 / 年龄），生成实际检索词。 */
+function buildProfileRewrite(
+  rawQuery: string,
+  snapshot: DeterministicSnapshot,
+): { tags: string[]; tagTerms: string[]; rewrittenQuery: string } {
+  const tags: string[] = [];
+  const tagTerms: string[] = [];
+  for (const condition of snapshot.member.chronicConditions) {
+    tags.push(condition);
+    tagTerms.push(condition);
+  }
+  for (const allergy of snapshot.member.allergies) {
+    tags.push(`过敏:${allergy}`);
+    tagTerms.push(allergy);
+  }
+  for (const med of snapshot.activeMedications) {
+    const ingredient = med.activeIngredients?.[0] || med.genericName;
+    tags.push(`在服${ingredient}`);
+    tagTerms.push(ingredient);
+    tagTerms.push(med.genericName);
+  }
+  tags.push(`${snapshot.member.age}岁`);
+  const rewrittenQuery = `${rawQuery.trim()} ${tags.map((t) => `[${t}]`).join('')}`.trim();
+  return { tags, tagTerms, rewrittenQuery };
+}
+
+/** Step 2a：指南路径——症状关键词 / 药名实体 / 画像重叠 / 语义（二元组）覆盖评分。 */
+function recallGuidelines(
+  effectiveLower: string,
+  terms: string[],
+  tagTerms: string[],
+  age: number,
+  drugEntitiesInRaw: string[],
+): RagTraceHit[] {
+  const group = ageGroupOf(age);
+  const pool = guidelinePool.filter(
+    (s) =>
+      (s.targetGroups.includes(group) || s.targetGroups.includes('all')) &&
+      !(age >= 14 && s.population === 'pediatric'),
+  );
+  const hits: RagTraceHit[] = [];
+
+  for (const snippet of pool) {
+    const haystack = `${snippet.title} ${snippet.keywords.join(' ')} ${snippet.content}`.toLowerCase();
+    const matchedTerms = terms.filter((t) => haystack.includes(t));
+    const keywordHits = snippet.keywords.filter(
+      (k) => k.trim().length >= 2 && effectiveLower.includes(k.trim().toLowerCase()),
+    );
+    const rawEntityHits = drugEntitiesInRaw.filter((t) => haystack.includes(t));
+    const profileHits = tagTerms.filter(
+      (t) => t.length >= 2 && haystack.includes(t.toLowerCase()),
+    );
+    if (
+      matchedTerms.length === 0 &&
+      keywordHits.length === 0 &&
+      rawEntityHits.length === 0 &&
+      profileHits.length === 0
+    ) {
+      continue;
+    }
+
+    let score = 0;
+    if (keywordHits.length > 0) {
+      score += 0.55 + Math.min(0.2, 0.07 * keywordHits.length);
+    }
+    if (rawEntityHits.length > 0) score += 0.3;
+    if (profileHits.length > 0) score += Math.min(0.15, 0.05 * profileHits.length);
+    const coverage = terms.length > 0 ? matchedTerms.length / terms.length : 0;
+    score += 0.35 * coverage;
+
+    const matchChannel: RagTraceHit['matchChannel'] =
+      rawEntityHits.length > 0
+        ? 'drug_entity'
+        : keywordHits.length > 0
+          ? 'symptom_keyword'
+          : profileHits.length > 0
+            ? 'profile_context'
+            : 'semantic_overlap';
+
+    hits.push({
+      id: snippet.id,
+      citationTag: guidelineCitationTag(snippet.id),
+      sourceType: 'guideline',
+      title: snippet.title,
+      sourceName: snippet.sourceName,
+      excerpt: snippet.content,
+      matchChannel,
+      matchedTerms: [...new Set([...keywordHits, ...rawEntityHits, ...matchedTerms])].slice(0, 8),
+      score: clampScore(score),
+      passedThreshold: false,
+    });
+  }
+  return hits;
+}
+
+/** Step 2b：药品说明书路径——药名实体（原始提问 / 画像注入）+ 类别症状匹配。 */
+function recallDrugLeaflets(
+  effectiveLower: string,
+  terms: string[],
+  tagTerms: string[],
+  drugEntitiesInRaw: string[],
+  drugEntitiesInRewritten: string[],
+): RagTraceHit[] {
+  const hits: RagTraceHit[] = [];
+  const feverQuery = /发烧|发热|退烧|退热|高热/.test(effectiveLower);
+
+  for (const drug of drugPool) {
+    const names = [drug.genericName, ...drug.brandNames, ...drug.activeIngredients];
+    const namesLower = names.map((n) => n.toLowerCase());
+    const rawEntityHits = names.filter((n, i) => n.length >= 2 && effectiveLower.includes(namesLower[i]) && drugEntitiesInRaw.includes(namesLower[i]));
+    const profileEntityHits = names.filter(
+      (n, i) =>
+        n.length >= 2 &&
+        !drugEntitiesInRaw.includes(namesLower[i]) &&
+        drugEntitiesInRewritten.includes(namesLower[i]),
+    );
+    const categoryHit =
+      drug.category.length >= 2 && effectiveLower.includes(drug.category.toLowerCase());
+    const feverSymptomHit = feverQuery && drug.category === '解热镇痛';
+    if (
+      rawEntityHits.length === 0 &&
+      profileEntityHits.length === 0 &&
+      !categoryHit &&
+      !feverSymptomHit
+    ) {
+      continue;
+    }
+
+    const haystack = `${drug.genericName} ${drug.category} ${drug.usageSummary} ${drug.dietaryWarnings.join(' ')}`.toLowerCase();
+    const matchedTerms = terms.filter((t) => haystack.includes(t));
+    const profileHits = tagTerms.filter(
+      (t) => t.length >= 2 && haystack.includes(t.toLowerCase()),
+    );
+    const coverage = terms.length > 0 ? matchedTerms.length / terms.length : 0;
+    // 原始提问药名出现在本药「联用提醒」中 → 相互作用相关（如 布洛芬 × 阿司匹林）
+    const interactionHit = drugEntitiesInRaw.some((t) => haystack.includes(t));
+
+    let score = 0;
+    let matchChannel: RagTraceHit['matchChannel'];
+    if (rawEntityHits.length > 0) {
+      score += 0.62 + Math.min(0.15, 0.05 * matchedTerms.length);
+      matchChannel = 'drug_entity';
+    } else if (profileEntityHits.length > 0) {
+      score += 0.45 + Math.min(0.1, 0.05 * profileHits.length);
+      if (interactionHit) score += 0.15;
+      matchChannel = 'profile_context';
+    } else if (feverSymptomHit) {
+      score += 0.58 + Math.min(0.12, 0.04 * matchedTerms.length);
+      matchChannel = 'symptom_keyword';
+    } else {
+      score += 0.45 + 0.2 * coverage;
+      matchChannel = 'symptom_keyword';
+    }
+    if (profileHits.length > 0 && matchChannel === 'drug_entity') {
+      score += Math.min(0.1, 0.05 * profileHits.length);
+    }
+    score += 0.1 * coverage;
+
+    hits.push({
+      id: `D:${drug.genericName}`,
+      citationTag: `[说明书:${drugShortName(drug)}]`,
+      sourceType: 'drug_leaflet',
+      title: `${drug.genericName}（${drug.brandNames.join(' / ')}）`,
+      sourceName: `药品说明书白名单 · ${drug.category}`,
+      excerpt: `${drug.usageSummary} 饮食与联用提醒：${drug.dietaryWarnings.join('；')}。`,
+      matchChannel,
+      matchedTerms: [...new Set([...rawEntityHits, ...profileEntityHits, ...matchedTerms])].slice(0, 8),
+      score: clampScore(score),
+      passedThreshold: false,
+    });
+  }
+  return hits;
+}
+
+/** Step 4：仅拼装 DeterministicSnapshot + acceptedHits 原文（带引用标签），绝不掺入其他内容。 */
+function buildPromptContext(
+  snapshot: DeterministicSnapshot,
+  acceptedHits: RagTraceHit[],
+): string {
+  const lines = [
+    '【DeterministicSnapshot（唯一事实来源）】',
+    JSON.stringify(snapshot),
+    '',
+    '【白名单循证片段（仅以下为可用依据，引用标签须原样保留）】',
+  ];
+  for (const hit of acceptedHits) {
+    lines.push(`${hit.citationTag} ${hit.title} — ${hit.sourceName}`);
+    lines.push(hit.excerpt);
+    lines.push('');
+  }
+  return lines.join('\n').trim();
+}
+
+let traceSeq = 0;
+
+/**
+ * 透明端侧 RAG 管线主入口：同步、确定性、0 网络等待。
+ * 拒答门优先处方红线，其次 topScore < 0.60 低置信拦截；两者均不触发 LLM。
+ */
+export function runTransparentRagPipeline(
+  rawQuery: string,
+  snapshot: DeterministicSnapshot,
+): RagPipelineTrace {
+  const t0 = performance.now();
+  const query = rawQuery.trim();
+  const { tags, tagTerms, rewrittenQuery } = buildProfileRewrite(query, snapshot);
+
+  // 药名实体识别（原始提问 vs 画像注入后），用于双路召回与通道判定
+  const rawLower = query.toLowerCase();
+  const rewrittenLower = rewrittenQuery.toLowerCase();
+  const allDrugTerms = new Set<string>();
+  for (const drug of drugPool) {
+    for (const name of [drug.genericName, ...drug.brandNames, ...drug.activeIngredients]) {
+      if (name.length >= 2) allDrugTerms.add(name.toLowerCase());
+    }
+  }
+  const drugEntitiesInRaw = [...allDrugTerms].filter((t) => rawLower.includes(t));
+  const drugEntitiesInRewritten = [...allDrugTerms].filter((t) => rewrittenLower.includes(t));
+
+  // 召回基于「原始提问 + 症状同义词」；画像标签只做受限加分，避免污染阈值判定
+  const effectiveQuery = buildEffectiveQuery(query);
+  const effectiveLower = effectiveQuery.toLowerCase();
+  const terms = expandQueryTerms(effectiveQuery, guidelinePool);
+  const allHits = [
+    ...recallGuidelines(
+      effectiveLower,
+      terms,
+      tagTerms,
+      snapshot.member.age,
+      drugEntitiesInRaw,
+    ),
+    ...recallDrugLeaflets(effectiveLower, terms, tagTerms, drugEntitiesInRaw, drugEntitiesInRewritten),
+  ];
+  allHits.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
+
+  const acceptedHits = allHits
+    .filter((h) => h.score >= RAG_THRESHOLD)
+    .slice(0, 5)
+    .map((h) => ({ ...h, passedThreshold: true }));
+  const acceptedIds = new Set(acceptedHits.map((h) => h.id));
+  const filteredHits = allHits
+    .filter((h) => h.score > 0 && !acceptedIds.has(h.id))
+    .slice(0, 8)
+    .map((h) => ({ ...h, passedThreshold: false }));
+  const topScore = allHits.length > 0 ? allHits[0].score : 0;
+
+  let decision: RagPipelineTrace['decision'] = 'grounded_pass';
+  let refusalReason: string | undefined;
+  if (isPrescriptionRequest(query)) {
+    decision = 'refused_prescription';
+    refusalReason =
+      '该请求涉及开具处方或自行调整用药，命中处方安全红线，已在端侧拦截、未触发模型生成。请携带复诊病情摘要就医，由医生面诊后开具或调整处方。';
+  } else if (topScore < RAG_THRESHOLD) {
+    decision = 'refused_low_confidence';
+    refusalReason = `最高匹配分 ${topScore.toFixed(2)} < 准入阈值 ${RAG_THRESHOLD.toFixed(2)}，白名单指南与说明书未覆盖该问题。为避免编造，已拒绝生成，建议咨询医生或药师。`;
+  }
+
+  const elapsedMs = Math.round((performance.now() - t0) * 10) / 10;
+  traceSeq += 1;
+  return {
+    traceId: `rag-${Date.now()}-${traceSeq}`,
+    timestamp: new Date().toISOString(),
+    memberId: snapshot.member.id,
+    memberLabel: `${snapshot.member.name}（${snapshot.member.age}岁·${
+      snapshot.member.chronicConditions.join('/') || '无慢病'
+    }）`,
+    rawQuery: query,
+    injectedProfileTags: tags,
+    rewrittenQuery,
+    elapsedMs,
+    threshold: RAG_THRESHOLD,
+    topScore,
+    decision,
+    refusalReason,
+    acceptedHits,
+    filteredHits,
+    promptContextPreview:
+      decision === 'grounded_pass' ? buildPromptContext(snapshot, acceptedHits) : '',
+  };
+}
+
+/* ---- 共享 trace 状态（M3 右栏 EnginePerspective 实时联动用） ---- */
+
+let latestTrace: RagPipelineTrace | null = null;
+const traceListeners = new Set<(trace: RagPipelineTrace) => void>();
+
+export function publishRagTrace(trace: RagPipelineTrace): void {
+  latestTrace = trace;
+  for (const listener of traceListeners) listener(trace);
+}
+
+export function subscribeRagTrace(
+  listener: (trace: RagPipelineTrace) => void,
+): () => void {
+  traceListeners.add(listener);
+  return () => traceListeners.delete(listener);
+}
+
+export function getLatestRagTrace(): RagPipelineTrace | null {
+  return latestTrace;
+}
+
+/* ---- 引用聚焦联动（左侧引用徽章 → 右栏证据卡滚动高亮） ---- */
+
+const focusListeners = new Set<(hitId: string) => void>();
+
+export function publishRagEvidenceFocus(hitId: string): void {
+  for (const listener of focusListeners) listener(hitId);
+}
+
+export function subscribeRagEvidenceFocus(
+  listener: (hitId: string) => void,
+): () => void {
+  focusListeners.add(listener);
+  return () => focusListeners.delete(listener);
+}

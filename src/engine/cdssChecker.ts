@@ -149,30 +149,134 @@ export function checkMedicationSafety(
   return alerts;
 }
 
-/** 汇集在用药的饮食与行为禁忌（按 品牌名+禁忌文本 去重，供长辈卡片 / TTS / 快照消费）。 */
+/** V4.5-M4：语义类别表（按优先级首条命中归类，跨药合并为一条并列出涉及药物）。 */
+interface DietaryCategory {
+  key: string;
+  pattern: RegExp;
+  critical?: boolean;
+  label: string;
+  /** 仅饮酒类：命中高危关键词时升级为红线文案 */
+  criticalLabel?: string;
+}
+
+const DIETARY_ALCOHOL_CRITICAL =
+  /严禁|禁酒|出血|乳酸酸中毒|双硫仑|呼吸抑制|严重低血糖|中枢抑制|肝损伤/;
+
+const DIETARY_CATEGORIES: DietaryCategory[] = [
+  {
+    key: 'alcohol',
+    pattern: /饮酒|限酒|啤酒/,
+    label: '服药期间限制饮酒，避免加重头晕、嗜睡或肝脏负担',
+    criticalLabel:
+      '服药期间严禁饮酒：酒精可诱发出血、严重低血糖或双硫仑样反应等高危风险',
+  },
+  {
+    key: 'grapefruit',
+    pattern: /西柚/,
+    label: '忌食西柚及西柚汁，可显著改变血药浓度、增加不良反应风险',
+  },
+  {
+    key: 'stack',
+    pattern: /叠加|解热镇痛药|复方感冒药/,
+    critical: true,
+    label: '勿自行叠加解热镇痛药或复方感冒药，防成分重复过量',
+  },
+  {
+    key: 'potassium',
+    pattern: /低钠盐|代盐|高钾|血钾升高/,
+    critical: true,
+    label: '避免低钠盐/代盐及大量高钾食物，防高钾血症',
+  },
+  {
+    key: 'glucose_correction',
+    pattern: /葡萄糖纠正|蔗糖/,
+    critical: true,
+    label: '发生低血糖时须用葡萄糖纠正，蔗糖/白糖无效',
+  },
+  {
+    key: 'vitamin_k',
+    pattern: /绿叶蔬菜|维生素K/,
+    critical: true,
+    label: '绿叶蔬菜摄入量保持稳定，维生素K波动会影响抗凝药效',
+  },
+  {
+    key: 'posture',
+    pattern: /起身|起床|体位性低血压/,
+    label: '起身/起床动作放缓，防体位性低血压头晕跌倒',
+  },
+  {
+    key: 'driving',
+    pattern: /驾车|高空作业|操作机械/,
+    label: '服后可能嗜睡，避免驾车、高空作业或操作机械',
+  },
+  {
+    key: 'intake',
+    pattern:
+      /餐后|随餐|与食物同服|空腹|餐前|间隔|掰开|嚼碎|冲配|平躺|浓茶|咖啡|牛奶|果汁|漱口/,
+    label:
+      '按说明服用：注意餐后/空腹时机、与其他药物或奶制品/浓茶咖啡错开间隔，勿掰开嚼碎',
+  },
+  {
+    key: 'monitoring',
+    pattern: /监测|就医|告知在用药物|电解质|防晒/,
+    label: '长期用药注意监测与随访，就诊时告知全部在用药物',
+  },
+];
+
+/**
+ * 汇集在用药的饮食与行为禁忌：语义去重合并（同义禁忌跨药合并为一条，
+ * drugNames 列出涉及药物），分 critical（高危红线）/ caution（日常注意）
+ * 两档并按高→低排序，供长辈卡片 / TTS / 快照消费。
+ */
 export function collectDietaryWarnings(
   meds: MedicationRecord[],
 ): DietaryWarningItem[] {
-  const items: DietaryWarningItem[] = [];
-  const seen = new Set<string>();
+  const merged = new Map<string, DietaryWarningItem>();
   for (const med of meds) {
     if (!med.isActive) continue;
     const entry =
       resolveDrugEntry(med.brandName) ?? resolveDrugEntry(med.genericName);
     if (!entry) continue;
     for (const warning of entry.dietaryWarnings) {
-      const key = `${med.brandName}|${warning}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      items.push({
-        drugName: med.brandName,
-        genericName: med.genericName,
-        warning,
-        severity: 'warning',
-      });
+      const category = DIETARY_CATEGORIES.find((item) =>
+        item.pattern.test(warning),
+      );
+      const key = category ? category.key : `other:${warning}`;
+      const critical = category
+        ? category.key === 'alcohol'
+          ? DIETARY_ALCOHOL_CRITICAL.test(warning)
+          : Boolean(category.critical)
+        : false;
+      const label = category
+        ? critical && category.criticalLabel
+          ? category.criticalLabel
+          : category.label
+        : warning;
+      const existing = merged.get(key);
+      if (existing) {
+        if (!existing.drugNames.includes(med.brandName)) {
+          existing.drugNames.push(med.brandName);
+        }
+        if (critical && existing.severity !== 'critical') {
+          existing.severity = 'critical';
+          existing.warning = label;
+        }
+      } else {
+        merged.set(key, {
+          drugName: med.brandName,
+          genericName: med.genericName,
+          drugNames: [med.brandName],
+          warning: label,
+          severity: critical ? 'critical' : 'caution',
+        });
+      }
     }
   }
-  return items;
+  const items = [...merged.values()];
+  return [
+    ...items.filter((item) => item.severity === 'critical'),
+    ...items.filter((item) => item.severity === 'caution'),
+  ];
 }
 
 /** 检查成员全部在用药之间的相互作用 / 重复成分，以及每种药的过敏冲突（去重）。 */

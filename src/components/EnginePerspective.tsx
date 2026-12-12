@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   BookOpenCheck,
   ChevronDown,
   ChevronUp,
   Cpu,
-  LockKeyhole,
+  FileJson,
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
@@ -18,18 +18,31 @@ import {
   buildSnapshotQuery,
   retrieveGuidelines,
 } from '../engine/ragRetriever';
+import {
+  getLatestRagTrace,
+  subscribeRagEvidenceFocus,
+  subscribeRagTrace,
+  type RagPipelineTrace,
+  type RagTraceHit,
+} from '../engine/ragEngine';
 import { db } from '../db/dexieDb';
 import type { LabRecord, MedicationRecord, MemberPouch } from '../types';
 
 interface EnginePerspectiveProps {
   member: MemberPouch | null;
-  locked: boolean;
 }
 
 const TREND_LABEL: Record<string, string> = {
   rising_toward_limit: '连续上行 · 逼近上限',
   falling_toward_limit: '连续下行 · 逼近下限',
   stable: '平稳',
+};
+
+const CHANNEL_LABELS: Record<RagTraceHit['matchChannel'], string> = {
+  drug_entity: '药名实体',
+  symptom_keyword: '症状关键词',
+  profile_context: '画像关联',
+  semantic_overlap: '语义重叠',
 };
 
 const CDSS_RULES = [
@@ -50,14 +63,13 @@ function StatusDot({ ok }: { ok: boolean }) {
 
 export default function EnginePerspective({
   member,
-  locked,
 }: EnginePerspectiveProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [labs, setLabs] = useState<LabRecord[]>([]);
   const [meds, setMeds] = useState<MedicationRecord[]>([]);
 
   useEffect(() => {
-    if (!member || locked) {
+    if (!member) {
       setLabs([]);
       setMeds([]);
       return;
@@ -75,12 +87,11 @@ export default function EnginePerspective({
     return () => {
       cancelled = true;
     };
-  }, [member, locked]);
+  }, [member]);
 
   const snapshot = useMemo(
-    () =>
-      member && !locked ? buildDeterministicSnapshot(member, labs, meds) : null,
-    [member, locked, labs, meds],
+    () => (member ? buildDeterministicSnapshot(member, labs, meds) : null),
+    [member, labs, meds],
   );
 
   const medStats = useMemo(
@@ -97,6 +108,40 @@ export default function EnginePerspective({
           )
         : [],
     [snapshot],
+  );
+
+  // V5-M3：订阅共享 RAG trace，左侧提问/成员画像召回 → 右栏三步追踪器实时联动
+  const [liveTrace, setLiveTrace] = useState<RagPipelineTrace | null>(() =>
+    getLatestRagTrace(),
+  );
+  const [focusedHitId, setFocusedHitId] = useState<string | null>(null);
+  const ragSectionRef = useRef<HTMLElement | null>(null);
+  const focusTimerRef = useRef<number | null>(null);
+
+  useEffect(() => subscribeRagTrace(setLiveTrace), []);
+
+  useEffect(
+    () =>
+      subscribeRagEvidenceFocus((hitId) => {
+        setFocusedHitId(hitId);
+        const card = ragSectionRef.current?.querySelector(
+          `[data-evidence-card="${CSS.escape(hitId)}"]`,
+        );
+        card?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        if (focusTimerRef.current != null) window.clearTimeout(focusTimerRef.current);
+        focusTimerRef.current = window.setTimeout(() => {
+          setFocusedHitId(null);
+          focusTimerRef.current = null;
+        }, 2500);
+      }),
+    [],
+  );
+
+  useEffect(
+    () => () => {
+      if (focusTimerRef.current != null) window.clearTimeout(focusTimerRef.current);
+    },
+    [],
   );
 
   const abnormalLatest = useMemo(() => {
@@ -176,16 +221,6 @@ export default function EnginePerspective({
               <p className="mt-4 rounded-2xl bg-slate-50 p-4 text-center text-xs text-slate-400">
                 在左侧手机中打开档案袋或「去医院」页，即可实时透视引擎状态
               </p>
-            ) : locked ? (
-              <div className="mt-4 rounded-2xl bg-slate-50 p-4 text-center ring-1 ring-slate-200/70">
-                <LockKeyhole size={20} className="mx-auto text-slate-400" />
-                <p className="mt-2 text-xs font-medium text-slate-600">
-                  「{member.name}」档案已锁定
-                </p>
-                <p className="mt-1 text-[11px] text-slate-400">
-                  隐私保护：解锁前引擎数据不透视
-                </p>
-              </div>
             ) : snapshot ? (
               <>
                 <section className="mt-4">
@@ -307,7 +342,7 @@ export default function EnginePerspective({
                   </div>
                 </section>
 
-                <section className="mt-4">
+                <section className="mt-4" ref={ragSectionRef}>
                   <h3 className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
                     <BookOpenCheck size={14} className="text-teal-600" />
                     端侧 RAG 指南库
@@ -328,10 +363,13 @@ export default function EnginePerspective({
                     >
                       <span>最近检索命中</span>
                       <span className="font-bold text-teal-700">
-                        {ragHits.length} 条
+                        {liveTrace
+                          ? liveTrace.acceptedHits.length
+                          : ragHits.length}{' '}
+                        条
                       </span>
                     </p>
-                    {ragHits.length > 0 && (
+                    {!liveTrace && ragHits.length > 0 && (
                       <ul className="mt-1.5 space-y-1 border-t border-slate-200/70 pt-1.5">
                         {ragHits.map((hit) => (
                           <li
@@ -347,6 +385,144 @@ export default function EnginePerspective({
                       </ul>
                     )}
                   </div>
+
+                  {liveTrace && (
+                    <div className="mt-2 space-y-2" data-rag-pipeline-tracker>
+                      <p className="text-[10px] leading-4 text-slate-400">
+                        {liveTrace.memberLabel} · 端侧耗时{' '}
+                        {liveTrace.elapsedMs.toFixed(1)}ms（performance.now
+                        实测）· 0 数据出域
+                      </p>
+
+                      <div className="rounded-xl bg-white p-2.5 ring-1 ring-slate-200/60">
+                        <p className="text-[11px] font-bold text-slate-700">
+                          ① 画像增强改写
+                        </p>
+                        <p className="mt-1 break-all text-[10px] text-slate-500">
+                          原始提问：{liveTrace.rawQuery}
+                        </p>
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {liveTrace.injectedProfileTags.map((tag) => (
+                            <span
+                              key={tag}
+                              className="rounded-full bg-teal-50 px-1.5 py-0.5 text-[9px] text-teal-700 ring-1 ring-teal-100"
+                            >
+                              [{tag}]
+                            </span>
+                          ))}
+                        </div>
+                        <p className="mt-1 break-all text-[10px] text-slate-600">
+                          实际检索词：{liveTrace.rewrittenQuery}
+                        </p>
+                      </div>
+
+                      <div className="rounded-xl bg-white p-2.5 ring-1 ring-slate-200/60">
+                        <p className="text-[11px] font-bold text-slate-700">
+                          ② 双路召回与重排得分
+                        </p>
+                        {liveTrace.decision !== 'grounded_pass' && (
+                          <p
+                            data-rag-intercept
+                            role="alert"
+                            className="mt-1.5 rounded-lg bg-red-50 px-2 py-1.5 text-[10px] font-bold leading-4 text-red-700 ring-1 ring-red-200"
+                          >
+                            {liveTrace.decision === 'refused_prescription'
+                              ? '命中处方安全红线 → 已本地拦截，未触发模型生成'
+                              : `最高分 ${liveTrace.topScore.toFixed(2)} < 准入阈值 ${liveTrace.threshold.toFixed(2)} → 已拦截，未触发模型生成`}
+                          </p>
+                        )}
+                        <div className="mt-1.5 space-y-1.5">
+                          {liveTrace.acceptedHits.map((hit) => (
+                            <div
+                              key={hit.id}
+                              data-evidence-card={hit.id}
+                              className={`rounded-lg p-2 ring-1 transition-all ${
+                                focusedHitId === hit.id
+                                  ? 'bg-teal-50 ring-2 ring-teal-400'
+                                  : 'bg-slate-50 ring-slate-200/60'
+                              }`}
+                            >
+                              <p className="truncate text-[10px] font-semibold text-slate-700">
+                                {hit.citationTag} {hit.title}
+                              </p>
+                              <p className="mt-0.5 flex items-center gap-1 text-[9px] text-slate-400">
+                                <span className="shrink-0 rounded-full bg-teal-50 px-1.5 py-0.5 text-teal-600 ring-1 ring-teal-100">
+                                  {CHANNEL_LABELS[hit.matchChannel]}
+                                </span>
+                                <span className="truncate">
+                                  {hit.sourceName}
+                                </span>
+                              </p>
+                              <div className="mt-1 flex items-center gap-1.5">
+                                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-200/70">
+                                  <div
+                                    className="h-full rounded-full bg-teal-500"
+                                    style={{
+                                      width: `${Math.round(hit.score * 100)}%`,
+                                    }}
+                                  />
+                                </div>
+                                <span className="text-[9px] font-bold tabular-nums text-slate-600">
+                                  {hit.score.toFixed(2)}
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                          {liveTrace.acceptedHits.length === 0 && (
+                            <p className="text-[10px] text-slate-400">
+                              无达到准入阈值（{liveTrace.threshold.toFixed(2)}
+                              ）的片段
+                            </p>
+                          )}
+                        </div>
+                        {liveTrace.filteredHits.length > 0 && (
+                          <details className="group mt-1.5">
+                            <summary className="flex min-h-9 cursor-pointer list-none items-center gap-1 text-[10px] text-slate-400 [&::-webkit-details-marker]:hidden">
+                              <ChevronDown
+                                size={12}
+                                className="transition-transform group-open:rotate-180"
+                              />
+                              已过滤低相关片段（{liveTrace.filteredHits.length}{' '}
+                              条）
+                            </summary>
+                            <div className="space-y-1 pb-1">
+                              {liveTrace.filteredHits.map((hit) => (
+                                <p
+                                  key={hit.id}
+                                  className="text-[9px] leading-4 text-slate-400"
+                                >
+                                  {hit.citationTag} {hit.title} · 匹配分{' '}
+                                  {hit.score.toFixed(2)}
+                                </p>
+                              ))}
+                            </div>
+                          </details>
+                        )}
+                      </div>
+
+                      <details className="group rounded-xl bg-white ring-1 ring-slate-200/60">
+                        <summary className="flex min-h-9 cursor-pointer list-none items-center gap-1.5 px-2.5 text-[10px] font-medium text-slate-600 [&::-webkit-details-marker]:hidden">
+                          <FileJson size={12} className="shrink-0" />
+                          <span className="flex-1">
+                            ③ 查看送入模型的循证上下文
+                          </span>
+                          <ChevronDown
+                            size={12}
+                            className="shrink-0 transition-transform group-open:rotate-180"
+                          />
+                        </summary>
+                        {liveTrace.promptContextPreview ? (
+                          <pre className="mx-2.5 mb-2.5 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-slate-50 p-2 text-[9px] leading-4 text-slate-600 ring-1 ring-slate-200/60">
+                            {liveTrace.promptContextPreview}
+                          </pre>
+                        ) : (
+                          <p className="px-2.5 pb-2.5 text-[10px] text-red-500">
+                            本次已拒答拦截，未构建也未发送任何模型上下文
+                          </p>
+                        )}
+                      </details>
+                    </div>
+                  )}
                 </section>
 
                 <p className="mt-4 text-center text-[10px] leading-4 text-slate-300">

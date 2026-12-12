@@ -2,7 +2,6 @@ import { useEffect, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
   BookOpen,
-  Lock,
   Pencil,
   Pill,
   Plus,
@@ -10,25 +9,23 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react';
-import PinModal, { sha256Hex } from '../components/PinModal';
 import SettingsDrawer from '../components/SettingsDrawer';
 import KnowledgeLookupModal from '../components/KnowledgeLookupModal';
 import { db } from '../db/dexieDb';
-import { DEMO_PIN_HASH } from '../data/demoSeed';
 import {
   buildDeterministicSnapshot,
   computeMedStats,
 } from '../engine/snapshotBuilder';
 import { evaluateAntipyreticGuard } from '../engine/pediatricGuard';
+import type { CaptureDocType } from '../services/aiClient';
 import type { Gender, MemberPouch } from '../types';
 
 interface ShelfHomeProps {
   members: MemberPouch[];
   ready: boolean;
-  unlockedIds: string[];
-  onUnlock: (memberId: string) => void;
   onOpenPouch: (memberId: string) => void;
   onMembersChanged: () => void | Promise<void>;
+  onOpenCapture?: (docType: CaptureDocType) => void;
 }
 
 interface PouchSummary {
@@ -128,8 +125,6 @@ interface EditorForm {
   transfusions: string;
   contactName: string;
   contactPhone: string;
-  pin: string;
-  removeLock: boolean;
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -175,8 +170,6 @@ function PouchEditorModal({
     transfusions: member?.transfusions?.join('、') ?? '',
     contactName: member?.emergencyContact?.name ?? '',
     contactPhone: member?.emergencyContact?.phone ?? '',
-    pin: '',
-    removeLock: false,
   }));
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -185,8 +178,6 @@ function PouchEditorModal({
     setForm((prev) => ({ ...prev, [key]: value }));
     setError('');
   };
-
-  const hasLock = Boolean(member?.pinHash);
 
   const handleSave = async () => {
     const name = form.name.trim();
@@ -200,22 +191,8 @@ function PouchEditorModal({
       setError(`请填写 1900 – ${currentYear} 之间的出生年份`);
       return;
     }
-    const pin = form.pin.trim();
-    if (pin && !/^\d{4}$/.test(pin)) {
-      setError('PIN 必须为 4 位数字');
-      return;
-    }
-    if (form.removeLock && !hasLock) {
-      setError('该档案袋尚未加锁');
-      return;
-    }
-
     setSaving(true);
     try {
-      let pinHash = member?.pinHash;
-      if (form.removeLock) pinHash = undefined;
-      if (pin) pinHash = await sha256Hex(pin);
-
       const contactName = form.contactName.trim();
       const contactPhone = form.contactPhone.trim();
       const next: MemberPouch = {
@@ -236,7 +213,6 @@ function PouchEditorModal({
           contactName || contactPhone
             ? { name: contactName || '紧急联系人', phone: contactPhone }
             : undefined,
-        pinHash,
         isDemo: member?.isDemo,
       };
       await db.members.put(next);
@@ -418,55 +394,6 @@ function PouchEditorModal({
             </Field>
           </div>
 
-          <div className="rounded-2xl bg-slate-50 p-3 ring-1 ring-slate-200">
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
-                <Lock size={14} /> PIN 加锁
-                {hasLock && !form.removeLock && (
-                  <span className="rounded-full bg-teal-50 px-1.5 py-0.5 text-[10px] text-teal-600">
-                    已加锁
-                  </span>
-                )}
-                {form.removeLock && (
-                  <span className="rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-600">
-                    保存后解锁
-                  </span>
-                )}
-              </span>
-              {hasLock && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    set('removeLock', !form.removeLock);
-                    if (!form.removeLock) set('pin', '');
-                  }}
-                  className={`flex h-11 items-center rounded-xl px-3 text-xs ${
-                    form.removeLock
-                      ? 'bg-white text-slate-500 ring-1 ring-slate-200'
-                      : 'bg-white text-red-500 ring-1 ring-red-100'
-                  }`}
-                >
-                  {form.removeLock ? '取消解锁' : '解除锁定'}
-                </button>
-              )}
-            </div>
-            {!form.removeLock && (
-              <>
-                <input
-                  value={form.pin}
-                  onChange={(event) => set('pin', event.target.value)}
-                  inputMode="numeric"
-                  maxLength={4}
-                  placeholder={hasLock ? '输入新的 4 位 PIN（留空保持不变）' : '设置 4 位 PIN（可留空）'}
-                  className={`${inputClass} mt-2 bg-white`}
-                />
-                <p className="mt-1.5 text-[10px] text-slate-400">
-                  忘记 PIN 将无法查看敏感信息，请妥善保管
-                </p>
-              </>
-            )}
-          </div>
-
           {error && (
             <p className="text-xs text-red-500" role="alert">
               {error}
@@ -499,20 +426,15 @@ function PouchEditorModal({
 export default function ShelfHome({
   members,
   ready,
-  unlockedIds,
-  onUnlock,
   onOpenPouch,
   onMembersChanged,
+  onOpenCapture,
 }: ShelfHomeProps) {
   const [summaries, setSummaries] = useState<Record<string, PouchSummary>>({});
   const [vaccineBadges, setVaccineBadges] = useState<Record<string, number>>({});
   const [coolingBadges, setCoolingBadges] = useState<Record<string, boolean>>({});
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
-  const [pinTarget, setPinTarget] = useState<{
-    member: MemberPouch;
-    next: 'open' | 'edit';
-  } | null>(null);
   const [editor, setEditor] = useState<{ member: MemberPouch | null } | null>(
     null,
   );
@@ -572,37 +494,6 @@ export default function ShelfHome({
       cancelled = true;
     };
   }, [members]);
-
-  const isLocked = (member: MemberPouch) =>
-    Boolean(member.pinHash) && !unlockedIds.includes(member.id);
-
-  const requestOpen = (member: MemberPouch) => {
-    if (isLocked(member)) {
-      setPinTarget({ member, next: 'open' });
-      return;
-    }
-    onOpenPouch(member.id);
-  };
-
-  const requestEdit = (member: MemberPouch) => {
-    if (isLocked(member)) {
-      setPinTarget({ member, next: 'edit' });
-      return;
-    }
-    setEditor({ member });
-  };
-
-  const handlePinSuccess = () => {
-    if (!pinTarget) return;
-    const target = pinTarget;
-    onUnlock(target.member.id);
-    setPinTarget(null);
-    if (target.next === 'open') {
-      onOpenPouch(target.member.id);
-    } else {
-      setEditor({ member: target.member });
-    }
-  };
 
   const currentYear = new Date().getFullYear();
 
@@ -678,7 +569,6 @@ export default function ShelfHome({
               rising: 0,
               dietaryCount: 0,
             };
-            const locked = isLocked(member);
             const age = currentYear - member.birthYear;
             return (
               <li key={member.id}>
@@ -691,30 +581,20 @@ export default function ShelfHome({
                   <button
                     type="button"
                     data-pouch-card
-                    onClick={() => requestOpen(member)}
+                    onClick={() => onOpenPouch(member.id)}
                     className={`block w-full rounded-2xl rounded-tl-sm bg-gradient-to-br p-3.5 pr-12 text-left shadow-sm ring-1 ${theme.card}`}
                   >
                     <div className="flex min-w-0 items-center gap-1.5">
                       <span className="truncate text-lg font-bold text-slate-900">
                         {member.name}
                       </span>
-                      {locked && (
-                        <Lock size={14} className="shrink-0 text-slate-400" />
-                      )}
                     </div>
                     <p className="mt-0.5 truncate text-xs text-slate-500">
                       {member.gender === 'male' ? '男' : '女'} · {age} 岁 ·{' '}
                       {member.bloodType ? `${member.bloodType} 型` : '血型未知'}
                     </p>
 
-                    {locked ? (
-                      <p className="mt-2.5 flex items-center gap-1 text-xs text-slate-400">
-                        <Lock size={12} />
-                        敏感信息已加密锁定，点击输入 PIN 查看
-                      </p>
-                    ) : (
-                      <>
-                        <div className="mt-2 flex flex-wrap gap-1.5">
+                    <div className="mt-2 flex flex-wrap gap-1.5">
                           {member.chronicConditions
                             .slice(0, 3)
                             .map((condition) => (
@@ -741,7 +621,7 @@ export default function ShelfHome({
                             <span className="flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-800 ring-1 ring-amber-200">
                               长辈守护
                               {summary.dietaryCount > 0 && (
-                                <span>⚠️ {summary.dietaryCount}项禁忌</span>
+                                <span>⚠️ {summary.dietaryCount}项核心禁忌</span>
                               )}
                             </span>
                           )}
@@ -792,13 +672,11 @@ export default function ShelfHome({
                               指标平稳
                             </span>
                           )}
-                        </div>
-                      </>
-                    )}
+                    </div>
                   </button>
                   <button
                     type="button"
-                    onClick={() => requestEdit(member)}
+                    onClick={() => setEditor({ member })}
                     aria-label={`编辑${member.name}的档案袋`}
                     className="absolute right-1 top-4 flex h-11 w-11 items-center justify-center rounded-xl text-slate-400 active:bg-white/80"
                   >
@@ -810,15 +688,6 @@ export default function ShelfHome({
           })}
         </ul>
       )}
-
-      <PinModal
-        open={pinTarget !== null}
-        memberName={pinTarget?.member.name ?? ''}
-        pinHash={pinTarget?.member.pinHash ?? ''}
-        demoHint={pinTarget?.member.pinHash === DEMO_PIN_HASH}
-        onClose={() => setPinTarget(null)}
-        onSuccess={handlePinSuccess}
-      />
 
       {editor && (
         <PouchEditorModal
@@ -841,6 +710,14 @@ export default function ShelfHome({
         <KnowledgeLookupModal
           members={members}
           onClose={() => setKnowledgeOpen(false)}
+          onCaptureDrug={
+            onOpenCapture
+              ? () => {
+                  setKnowledgeOpen(false);
+                  onOpenCapture('drug_box');
+                }
+              : undefined
+          }
         />
       )}
     </main>

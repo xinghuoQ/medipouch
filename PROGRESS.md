@@ -948,3 +948,100 @@ PWA precache 17 entries (1583.22 KiB)
 - TRAE FunctionWeb 站点「家医袋」（37owa3x8i73ezqh4frx）新部署 `dep_6b1b9ee816b7f4638d2cf549` 终态 **succeeded**（24s，progress 100%，站点截图已刷新），线上地址 https://37owa3x8i73ezqh4frx.traesite.cn（所有人可见）。
 - 自包含包：dist 前端 + server.mjs（Node 20 内置模块，0.0.0.0:8000，SPA 回退 + 静态缓存策略）+ tsc 编译版 ai-proxy.js（含 medicare_history_extract / pdf_lab_extract）。
 - 线上验证：`GET /` 200（含 root 挂载点）；`HEAD /assets/index-BQ9dzeWW.js` 200（V4 新 bundle 已生效）；`POST /api/ai-proxy` 无 key → 503 结构化中文错误 `MISSING_API_KEY`（BYOK 兜底文案正确，代理进程存活）。
+
+## V4.5-M1–M4 — 全量打磨（零 PIN 墙 / 非阻塞 HITL / SBAR 重设计 / 禁忌去重分级）✅
+
+**完成日期**: 2026-12-11
+**状态**: DoD 全部通过（V4.5 全模块 M1–M4 至此完成）
+
+### 已完成
+
+- **M1 零 PIN 墙 + 两处布局修复**：删除 `PinModal` 与全部视图 PIN 门槛/徽章/设置项，`demoSeed` 幂等清除旧 `pinHash`；HospitalHub 成员条（h-11 pill、gap-2、单行对齐）与查药分类 chips 布局修复。
+- **M2 非阻塞 HITL**：CaptureFlow 主诉/诊断改选填（留空保存落占位文案「未填写（仅记录购药/医嘱）」）+ 5 个快捷 reason chips + 医保购药提示横幅 + 规则匹配徽章。
+- **M3 复诊摘要 SBAR/SOAP 重设计**：时间轴严格 ISO 升序（无日期节点靠后、本次复诊恒末位）；模块 02 置顶三场景首屏速览（`sceneHeadline`，SCENE_COLORS：general #0F766E / pediatric #0284C7 / dermatology #4338CA）；Read/Edit 分离（默认阅读态 0 输入框，导出强制 Read）；模块 DOM 顺序 02,01,03,04,05,06,07,08；儿科场景成人成员一键「切到宝宝」。
+- **M4 长辈饮食禁忌语义去重分级**：`collectDietaryWarnings` 重写为语义类别表（饮酒/西柚/叠加解热镇痛/高钾/低血糖纠正/维生素K/体位性低血压/驾车/服用方法/监测随访 + 原文兜底），跨药合并为一条并 `drugNames` 列出涉及药物；`severity: 'critical' | 'caution'` 高→低排序（饮酒类命中 严禁/出血/乳酸酸中毒/双硫仑 等关键词升级红线）。奶奶五药 13 条原始禁忌 → **5 条核心禁忌**（🔴 饮酒红线×4 药 + 🔴 勿叠加解热镇痛；🟡 西柚×2 药 + 服用方法×3 药 + 监测随访×2 药）。PouchDetail 两档分组渲染（`data-dietary-tier`），ShelfHome 徽章改「⚠️ N项核心禁忌」，FollowUpSummaryCard 07 模块同步 🔴/🟡 前缀，TTS 朗读合并药物清单。
+- **README 同步 V4.5**：去除 PIN 与 30/30 旧描述；5 口三代家庭、长辈守护/儿科退烧锁、94 药（32 DDI 对）/67 指南 RAG、PDF PII 脱敏、医保批量导入、8 模块 SBAR/SOAP 摘要、46/46 断言、零 PIN 墙；命令块可直接复制。
+- **断言 44 → 46**：35/36 适配合并后 `drugNames` 契约；新增 45（奶奶禁忌去重 ≤6 条且 critical 排前、饮酒合并项列 ≥4 药）、46（时间轴严格升序 + 无日期节点靠后 + 本次复诊恒末位，含乱序就诊输入回归）。
+- **UI 探针 59 → 64**：徽章正则同步「核心禁忌」；新增 零 PIN 残留、🔴/🟡 两档分组、主诉/诊断留空仅医嘱保存（IndexedDB 占位文案落库校验）、成员条 5 pill ≥44px 单行对齐、三场景首屏速览互不相同。
+
+### 验证记录
+
+`npm run build`（`tsc --noEmit && vite build`）退出码 0：
+
+```text
+✓ 2855 modules transformed.
+✓ built in 2.71s
+dist/assets/index-Djpad3qP.js   1,118.70 kB │ gzip: 327.95 kB
+PWA precache 17 entries (1584.74 KiB)
+```
+
+`node scripts/verify_rules.mjs` 退出码 0：**46/46 PASS**（45 奶奶五药禁忌语义去重 ≤6 条且 critical 红线排前；46 时间轴严格升序）。
+
+`node scripts/ui_probe.mjs` 退出码 0：**64/64 PASS**，firstPouchTop=122，consoleErrors=0，pageErrors=0，390/1280 各屏 0 横向溢出，PNG 导出 716×4546（764,244 bytes），断网刷新 5 袋，奶奶徽章「⚠️ 5项核心禁忌」。截图 15 张存 `artifacts/probe/`。
+
+### 重部署
+
+- TRAE FunctionWeb 站点「家医袋」（37owa3x8i73ezqh4frx）新部署 `dep_6b1bbc12ac4276e20b1649b5` 终态 **succeeded**（46s，progress 100%，站点截图已刷新），线上地址 https://37owa3x8i73ezqh4frx.traesite.cn（所有人可见）。
+- 自包含包：dist 前端 + server.mjs（Node 20 内置模块，0.0.0.0:8000，SPA 回退 + 静态缓存策略）+ tsc 编译版 ai-proxy.js（ESM，package.json type=module）。
+
+## V5-M1–M4 — V5 Final（统一自适应复诊摘要 / 透明端侧 RAG 管线 / 跨屏引用联动 / 50 断言）✅
+
+**完成日期**: 2026-12-12
+**状态**: DoD 全部通过（V5 Final 全模块 M1–M4 至此完成）
+
+### 已完成
+
+- **M1 统一自适应《复诊病情摘要》+ 聚焦编辑抽屉 + 4 项 QA 修复**：移除 3 个手动场景按钮，单一摘要按成员自动适配（age<14 儿科天蓝 #0284C7：7 天体温曲线 + 双退烧锁 + EPI 疫苗倒计时；age≥14 医疗青绿 #0F766E：慢病异常/趋势 Sparkline）；模块 02 绿色速览横幅去重（每条趋势仅出现一次）；新增 `FollowUpEditDrawer`（主诉 + 08 诉求 chips + 三阶段照片 + 可选皮肤身体图，保存即刷新阅读视图）；宝宝身高曲线 6 点端到端连续、PouchDetail 进入/切换成员 scrollTo(0,0)、趋势图 YAxis width=44 防裁剪。
+- **M2 透明端侧 RAG 管线 + 安全拒答与离线解耦**：`ragEngine.runTransparentRagPipeline` 四步确定性管线——①画像增强改写（injectedProfileTags/rewrittenQuery）②94 药说明书 + 67 指南双路召回评分（accepted≥0.60≤5 条 / filtered≤8 条）③处方红线与 topScore<0.60 低置信显式拒答（不触发 LLM）④仅 DeterministicSnapshot+acceptedHits 原文构建 promptContextPreview；耗时 performance.now() 实测。ai-proxy 限流放宽至 30 req/min（600/日）+ 系统提示强制 `[指南#id]`/`[说明书:药名]` 引用；抽屉新增 4 个快捷 chips（含「帮我开个降压药处方」边界测试）；429/无 Key/网络错误立即终止 loading，渲染诚实「离线端侧循证速览（基于命中白名单原文，未调用云端大模型）」卡 + 可点击引用徽章。
+- **M3 跨屏 RAG 联动 + 查药/指南检索升级**：桌面右栏 EnginePerspective 升级 3 步管线追踪器（订阅共享 trace 实时同步）+ 红色拦截徽章 + 证据卡滚动高亮 + 可折叠 Prompt Context 预览；引用徽章桌面→右栏聚焦、移动→证据弹层；查药弹窗成员画像 RAG 重排横幅（「⚡ 端侧 RAG 已按…本地召回 N 条高相关指南 X.Xms·0 数据出域」）+ 成员相关徽章 + 真实计时索引视图 + 📷 拍照识药直达；94 药全量补充 appearanceTag/searchKeywords；检验异常卡「📚 端侧 RAG 指南依据 →」联动查药。
+- **M4 断言 46 → 50 + UI 探针 71 → 80 + README 同步 V5 Final**：新增 47（爸爸「发烧能吃布洛芬吗」画像注入 [高血压]/[在服氨氯地平] 且 grounded_pass）、48（开降压药处方 refused_prescription 且不构建 LLM 上下文）、49（庞贝病 refused_low_confidence 且 topScore<0.60）、50（宝宝种子 6 个有效身高点时序升序）；UI 探针新增 指南库成员 pill RAG 重排横幅/成员徽章、处方 chip 本地拒答（0 云端调用）+ 右栏红色拦截同步、云端错误帧诚实离线兜底（不挂起）、离线卡引用徽章→右栏证据卡高亮，及 M1 的统一摘要/编辑抽屉/身高曲线/成员自动适配断言。
+
+### 验证记录
+
+`npm run build`（`tsc --noEmit && vite build`）退出码 0：
+
+```text
+✓ 2857 modules transformed.
+✓ built in 2.45s
+dist/assets/index-DwshnGTp.js   1,155.62 kB │ gzip: 337.73 kB
+PWA precache 17 entries (1623.58 KiB)
+```
+
+`node scripts/verify_rules.mjs` 退出码 0：**50/50 PASS**（47 画像注入 grounded_pass；48 refused_prescription；49 refused_low_confidence topScore<0.60；50 身高种子 6 点时序升序）。
+
+`node scripts/ui_probe.mjs` 退出码 0：**80/80 PASS**，firstPouchTop=122，consoleErrors=0，pageErrors=0，390/1280 各屏 0 横向溢出，PNG 导出 716×5258（770,935 bytes），断网刷新 5 袋；处方 chip 拒答 0 云端调用、右栏红色拦截实时同步、云端错误帧立即离线兜底、引用点击右栏证据卡高亮。截图 19 张存 `artifacts/probe/`。
+
+### 重部署（V5 Final）
+
+- TRAE FunctionWeb 站点「家医袋」（37owa3x8i73ezqh4frx）部署 `dep_6b1cfe248f36fb187705ca71` 终态 succeeded（15s，progress 100%，截图已刷新），线上地址 https://37owa3x8i73ezqh4frx.traesite.cn（所有人可见）。自包含包：dist 前端 + server.mjs（Node 20 内置模块，0.0.0.0:8000，SPA 回退 + 静态缓存）+ tsc 编译版 ai-proxy.js（ESM）。
+- 线上实测：首页已服务 V5 新构建（index-DwshnGTp.js）；`POST /api/ai-proxy`（chat_stream/rag_qa）返回预期 `503 MISSING_API_KEY`——代理路由与限流正常，运行时环境变量 `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `OPENAI_MODEL` 本次留空，待用户提供按量付费 Key 后通过新一轮部署的 runtime.environment 补配（密钥绝不入代码库）。补配前评委可在设置中 BYOK 或使用离线端侧循证兜底。
+- **Key 补配部署（同日）**：`dep_6b1d00cd530935dbb1560b0e` 终态 succeeded（progress 100%，截图已刷新），同一 V5 前端构建，唯一变更为 runtime.environment 配置 `OPENAI_API_KEY` / `OPENAI_BASE_URL`（阿里云 MaaS OpenAI 兼容模式）/ `OPENAI_MODEL=qwen3.8-flash`——密钥仅存在于部署运行配置与临时文件（已清理），不入代码库、不推 GitHub。线上实测（无 BYOK 头）：① chat_stream/rag_qa「发烧能吃布洛芬吗」→ **200 text/event-stream** 真实流式 delta 至 `[DONE]`；② vision_extract 药盒测试图 → **200** 正确结构化提取（布洛芬片 0.2g 每次1片 每日3次，confidence 0.95，不可读字段诚实置 null）。评委免 BYOK 拍照识别与 AI 循证问答全链路可用。
+
+## V5.0.0 — 发布前最后 4 项精准修复 ✅
+
+**完成日期**: 2026-12-12
+**状态**: 三重验证全绿 + 重部署终态 succeeded + 线上双路径实测 200
+
+### 已完成
+
+1. **根治线上 AI 助手卡 ▍ 光标**（`api/ai-proxy.ts` / `src/services/aiClient.ts` / `src/components/AiAssistantDrawer.tsx`）：
+   - 代理向上游（非 OpenAI 官方端点）显式传 `enable_thinking: false`，关闭 qwen 默认长思考（此前首字 >15s）；
+   - 上游 fetch 加超时（流式 15s 响应头 / JSON 30s 全程，AbortController），流读取加 20s 空闲看门狗；任何错误立即返回带具体原因的 JSON（502/504）或 SSE 错误帧，绝不挂起连接；
+   - 新增 `stream: false` 快速 JSON 兼容路径（`{answer}` 一次返回）；前端 chatStream 识别 JSON 响应分块平滑渲染，SSE 空流（无 delta 且无显式错误帧）自动以 `stream:false` 重试一次；
+   - 抽屉加 12s 首字看门狗（收到首个 delta 即清除）：超时/429/异常立即终止 loading，无缝展示带可点击 `[指南#id]`/`[说明书:名]` 角标的「离线端侧循证速览」卡；「停止生成」保留已生成内容与已召回依据（空内容也保留证据卡，不再清空气泡）。
+2. **桌面 AI 抽屉不遮挡右侧透视台**：抽屉根容器 `fixed inset-0 z-50` → 追加 `lg:absolute`，≥1024px 时遮罩与抽屉限定在左侧手机预览容器内（容器已有 relative + overflow-hidden），对话时可直接点击右栏 EnginePerspective 的 Context 预览、过滤片段与引用高亮。
+3. **严格人群门控**：G044–G051 共 8 条儿童专属指南标记 `population: "pediatric"`；`ragRetriever.retrieveGuidelines`、`ragEngine.recallGuidelines`、`KnowledgeLookupModal` 指南列表/成员重排三处对 `age >= 14` 严格排除，78 岁奶奶不再召回「儿童发热为何禁用阿司匹林」等儿童专属内容（G042 缺铁性贫血非儿童专属，不标记）。
+4. **体温曲线参考线文字避让**：Sparkline 参考线标签移至参考线右侧（`textAnchor="end"`、`x=width-4`），y 自适应（末点在线上方时放线下 +12，否则线上 -3），文案「发热参考」→「发热线」，不再与左侧首个数据点 38.9 重叠。
+
+### 验证记录
+
+- `npm run build` 退出码 0（tsc --noEmit + vite build，2857 modules，2.33s，PWA precache 17 entries）。
+- `node scripts/verify_rules.mjs`：**50/50 PASS**（#47 爸爸布洛芬 grounded_pass 不受门控影响，说明书路径保留）。
+- `node scripts/ui_probe.mjs`：**80/80 PASS**，consoleErrors=0，pageErrors=0，PNG 导出 716×5258（770,645 bytes），离线兜底/拒答/引用联动断言全过。
+
+### 重部署（V5.0.0）
+
+- 部署 `dep_6b1d0e731af64039b65380a8` 终态 **succeeded**（49s，progress 100%，截图已刷新），runtime.environment 保留 Key 三件套（不入代码库）。
+- 线上实测 `POST https://37owa3x8i73ezqh4frx.traesite.cn/api/ai-proxy`（chat_stream/rag_qa「发烧能吃布洛芬吗？」，无 BYOK 头）：
+  - SSE 流式：**200**，首字节 **0.68s**、全程 **2.69s**，真实中文流式回答带 `[说明书:布洛芬]` 引用至 `[DONE]`（此前卡 ▍ >15s 无首字，已根治）；
+  - `stream:false` JSON 兼容：**200**，**3.15s** 返回完整 `{answer}` 中文回答（含剂量/间隔/相互作用与就医提醒）。

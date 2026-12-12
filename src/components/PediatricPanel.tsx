@@ -543,14 +543,19 @@ export function PediatricGrowthCard({ member }: { member: MemberPouch }) {
     void load();
   }, [load]);
 
-  const series = useMemo(
-    () =>
-      vitals
-        .filter((v) => v.type === metric)
-        .map((v) => ({ date: v.measuredAt.slice(0, 10), value: v.value1 }))
-        .sort((a, b) => a.date.localeCompare(b.date)),
-    [vitals, metric],
-  );
+  // V5-M1：数值过滤 + 同日去重 + 时间升序，保证身高 6 点折线端到端连续（与体重一致）
+  const series = useMemo(() => {
+    const byDate = new Map<string, number>();
+    for (const record of vitals) {
+      if (record.type !== metric) continue;
+      const value = Number(record.value1);
+      if (!Number.isFinite(value) || value <= 0) continue;
+      byDate.set(record.measuredAt.slice(0, 10), value);
+    }
+    return [...byDate.entries()]
+      .map(([date, value]) => ({ date, value }))
+      .sort((a, b) => a.date.localeCompare(b.date));
+  }, [vitals, metric]);
 
   const unit = metric === 'height' ? 'cm' : 'kg';
   const latest = series[series.length - 1];
@@ -689,6 +694,7 @@ export function PediatricGrowthCard({ member }: { member: MemberPouch }) {
                   unit={unit}
                   stroke="#0284c7"
                   strokeWidth={2}
+                  connectNulls
                   dot={{ r: 3, fill: '#0284c7' }}
                   activeDot={{ r: 5 }}
                 />

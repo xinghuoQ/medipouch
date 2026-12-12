@@ -1,20 +1,17 @@
 import {
-  useEffect,
   useMemo,
-  useRef,
-  useState,
   type CSSProperties,
   type ReactNode,
   type RefObject,
 } from 'react';
-import { db } from '../db/dexieDb';
 import {
   buildFollowUpSummary,
   type FollowUpSummaryPayload,
 } from '../engine/snapshotBuilder';
 import { getLabRefById, pickRange } from '../engine/labEvaluator';
 import { ANTIPYRETIC_RULES } from '../engine/pediatricGuard';
-import DermBodyMapSvg, { DERM_SYMPTOMS } from './DermBodyMapSvg';
+import DermBodyMapSvg from './DermBodyMapSvg';
+import type { FollowUpEditDraft } from './FollowUpEditDrawer';
 import type {
   FeverMedLog,
   FollowUpPhoto,
@@ -36,6 +33,22 @@ export const SCENE_LABELS: Record<FollowUpScene, string> = {
   dermatology: '皮肤科复诊',
 };
 
+/** V4.5-M3：SBAR 临床横幅场景配色 */
+const SCENE_COLORS: Record<
+  FollowUpScene,
+  { primary: string; soft: string; border: string }
+> = {
+  general: { primary: '#0F766E', soft: '#f0fdfa', border: '#99f6e4' },
+  pediatric: { primary: '#0284C7', soft: '#f0f9ff', border: '#bae6fd' },
+  dermatology: { primary: '#4338CA', soft: '#eef2ff', border: '#c7d2fe' },
+};
+
+const SCENE_MODULE2_TITLES: Record<FollowUpScene, string> = {
+  general: '当前主诉 · 慢病核心趋势速览',
+  pediatric: '当前主诉 · 高热与退烧锁速览',
+  dermatology: '当前主诉 · 皮损分布速览',
+};
+
 const STAGE_LABELS: Record<FollowUpPhotoStage, string> = {
   before: '治疗前',
   during: '治疗期间',
@@ -51,13 +64,6 @@ const ABNORMAL_META: Record<
   red_flag: { label: '红旗警报', color: '#b91c1c', background: '#fee2e2' },
 };
 
-function todayIso(): string {
-  const now = new Date();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  return `${now.getFullYear()}-${month}-${day}`;
-}
-
 function formatStamp(): string {
   const now = new Date();
   const month = String(now.getMonth() + 1).padStart(2, '0');
@@ -65,41 +71,6 @@ function formatStamp(): string {
   const hour = String(now.getHours()).padStart(2, '0');
   const minute = String(now.getMinutes()).padStart(2, '0');
   return `${now.getFullYear()}-${month}-${day} ${hour}:${minute}`;
-}
-
-/** 客户端压缩 JPEG：最长边 ≤1000px，逐步降质量/尺寸直到 DataURL ≤300KB。 */
-async function compressFollowUpPhoto(file: File): Promise<string> {
-  const dataUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('read failed'));
-    reader.readAsDataURL(file);
-  });
-  const image = await new Promise<HTMLImageElement>((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('decode failed'));
-    img.src = dataUrl;
-  });
-
-  const limitBytes = 300 * 1024;
-  const byteLength = (url: string) => Math.ceil(url.length * 0.75);
-  let maxSide = 1000;
-  for (let round = 0; round < 5; round += 1) {
-    const scale = Math.min(1, maxSide / Math.max(image.width, image.height));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(image.width * scale));
-    canvas.height = Math.max(1, Math.round(image.height * scale));
-    const context = canvas.getContext('2d');
-    if (!context) break;
-    context.drawImage(image, 0, 0, canvas.width, canvas.height);
-    for (const quality of [0.8, 0.65, 0.5, 0.4]) {
-      const url = canvas.toDataURL('image/jpeg', quality);
-      if (byteLength(url) <= limitBytes) return url;
-    }
-    maxSide = Math.round(maxSide * 0.75);
-  }
-  throw new Error('compress failed');
 }
 
 /** 极简趋势 Sparkline：纯内联属性 SVG，长图导出不丢失。 */
@@ -164,7 +135,13 @@ function Sparkline({
         />
       )}
       {limitY != null && limit != null && (
-        <text x={4} y={limitY - 3} textAnchor="start" fontSize={8.5} fill="#b45309">
+        <text
+          x={width - 4}
+          y={y(points[points.length - 1].value) < limitY ? limitY + 12 : limitY - 3}
+          textAnchor="end"
+          fontSize={8.5}
+          fill="#b45309"
+        >
           {limitLabel ?? '参考限'} {limit}
         </text>
       )}
@@ -211,15 +188,6 @@ function Sparkline({
   );
 }
 
-const moduleTitleStyle: CSSProperties = {
-  color: '#0f766e',
-  fontSize: 11.5,
-  fontWeight: 800,
-  letterSpacing: 0.5,
-  borderBottom: '1px solid #ccfbf1',
-  paddingBottom: 4,
-};
-
 const subLabelStyle: CSSProperties = {
   color: '#64748b',
   fontSize: 10.5,
@@ -251,11 +219,45 @@ function ModuleBlock({
   style?: CSSProperties;
 }) {
   return (
-    <section data-followup-module={no} style={{ marginTop: 14, ...style }}>
-      <div style={moduleTitleStyle}>
-        {no} / {title}
+    <section
+      data-followup-module={no}
+      style={{
+        marginTop: 12,
+        background: 'rgba(248, 250, 252, 0.7)',
+        border: '1px solid rgba(226, 232, 240, 0.8)',
+        borderRadius: 12,
+        padding: 12,
+        ...style,
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6,
+          borderBottom: '1px solid #e2e8f0',
+          paddingBottom: 5,
+        }}
+      >
+        <span
+          style={{
+            background: 'var(--fup-accent-soft, #f0fdfa)',
+            border: '1px solid var(--fup-accent-border, #99f6e4)',
+            borderRadius: 6,
+            color: 'var(--fup-accent, #0f766e)',
+            fontSize: 10.5,
+            fontWeight: 800,
+            letterSpacing: 0.5,
+            padding: '1px 6px',
+          }}
+        >
+          {no}
+        </span>
+        <span style={{ color: '#0f172a', fontSize: 12, fontWeight: 800, letterSpacing: 0.3 }}>
+          {title}
+        </span>
       </div>
-      <div style={{ marginTop: 6 }}>{children}</div>
+      <div style={{ marginTop: 8 }}>{children}</div>
     </section>
   );
 }
@@ -311,10 +313,13 @@ interface FollowUpSummaryCardProps {
   feverLogs: FeverMedLog[];
   vaccines: VaccineRecord[];
   scene: FollowUpScene;
-  /** PNG 导出模式：交互控件转为纯文本，0 照片时完全隐藏 06 模块 */
+  /** PNG 导出模式：隐藏工具栏，0 照片时完全隐藏 06 模块 */
   exporting: boolean;
   exportRef: RefObject<HTMLDivElement | null>;
-  onPhotosChanged: () => void | Promise<void>;
+  /** V5-M1：编辑草稿（主诉/诉求/皮肤标注），由 HospitalHub 持有并与编辑抽屉共享 */
+  draft: FollowUpEditDraft;
+  /** V5-M1：打开聚焦编辑抽屉 */
+  onEdit: () => void;
 }
 
 export default function FollowUpSummaryCard({
@@ -329,29 +334,9 @@ export default function FollowUpSummaryCard({
   scene,
   exporting,
   exportRef,
-  onPhotosChanged,
+  draft,
+  onEdit,
 }: FollowUpSummaryCardProps) {
-  const [chiefOverride, setChiefOverride] = useState('');
-  const [dermRegions, setDermRegions] = useState<string[]>([]);
-  const [dermSymptoms, setDermSymptoms] = useState<string[]>([]);
-  const [appeals, setAppeals] = useState<string[]>([]);
-  const [customAppeal, setCustomAppeal] = useState('');
-  const [photoPanelOpen, setPhotoPanelOpen] = useState(false);
-  const [photoError, setPhotoError] = useState('');
-  const [photoBusy, setPhotoBusy] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const pendingStageRef = useRef<FollowUpPhotoStage>('before');
-
-  useEffect(() => {
-    setChiefOverride('');
-    setDermRegions([]);
-    setDermSymptoms([]);
-    setAppeals([]);
-    setCustomAppeal('');
-    setPhotoPanelOpen(false);
-    setPhotoError('');
-  }, [member.id]);
-
   const summary: FollowUpSummaryPayload = useMemo(
     () =>
       buildFollowUpSummary(member, labs, meds, visits, {
@@ -360,122 +345,280 @@ export default function FollowUpSummaryCard({
         feverLogs,
         vaccines,
         scene,
-        chiefComplaintOverride: chiefOverride || undefined,
+        chiefComplaintOverride: draft.chiefOverride || undefined,
       }),
-    [member, labs, meds, visits, symptoms, photos, feverLogs, vaccines, scene, chiefOverride],
+    [member, labs, meds, visits, symptoms, photos, feverLogs, vaccines, scene, draft.chiefOverride],
   );
 
-  const toggleIn = (list: string[], value: string) =>
-    list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
-
-  const handlePickPhoto = (stage: FollowUpPhotoStage) => {
-    pendingStageRef.current = stage;
-    fileInputRef.current?.click();
-  };
-
-  const handlePhotoFile = async (file: File | undefined) => {
-    if (!file) return;
-    setPhotoBusy(true);
-    setPhotoError('');
-    try {
-      const dataUrl = await compressFollowUpPhoto(file);
-      const stage = pendingStageRef.current;
-      const record: FollowUpPhoto = {
-        id: `fup_${member.id}_${stage}`,
-        memberId: member.id,
-        stage,
-        takenDate: todayIso(),
-        dataUrl,
-      };
-      await db.followUpPhotos.put(record);
-      await onPhotosChanged();
-    } catch {
-      setPhotoError('照片处理失败，请换一张试试');
-    } finally {
-      setPhotoBusy(false);
-      if (fileInputRef.current) fileInputRef.current.value = '';
-    }
-  };
-
-  const handleDeletePhoto = async (id: string) => {
-    await db.followUpPhotos.delete(id);
-    await onPhotosChanged();
-  };
+  // V5-M1：主卡恒为纯医生阅读视图，编辑全部收敛到 FollowUpEditDrawer
+  const sceneColors = SCENE_COLORS[summary.scene];
+  const riskItems: string[] = [];
+  if (summary.member.allergies.length > 0) {
+    riskItems.push(`过敏史：${summary.member.allergies.join('、')}`);
+  }
+  if (summary.member.surgeries.length > 0) {
+    riskItems.push(`手术史：${summary.member.surgeries.join('；')}`);
+  }
+  for (const alert of summary.safetyAlerts) {
+    riskItems.push(alert.title);
+  }
+  const rootStyle = {
+    background: '#ffffff',
+    border: '1px solid #e2e8f0',
+    borderRadius: 18,
+    boxShadow: '0 1px 3px rgba(15, 23, 42, 0.08)',
+    color: '#0f172a',
+    fontFamily:
+      'system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif',
+    padding: 18,
+    '--fup-accent': sceneColors.primary,
+    '--fup-accent-soft': sceneColors.soft,
+    '--fup-accent-border': sceneColors.border,
+  } as CSSProperties;
 
   const photoByStage = (stage: FollowUpPhotoStage) =>
     summary.photos.find((photo) => photo.stage === stage) ?? null;
 
   const genderLabel = member.gender === 'male' ? '男' : '女';
-  const showPhotoModule = summary.hasPhotos || (!exporting && photoPanelOpen);
+  const showPhotoModule = summary.hasPhotos;
 
   return (
-    <div
-      ref={exportRef}
-      data-summary-card
-      style={{
-        background: '#ffffff',
-        border: '1px solid #e2e8f0',
-        borderRadius: 18,
-        boxShadow: '0 1px 3px rgba(15, 23, 42, 0.08)',
-        color: '#0f172a',
-        fontFamily:
-          'system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif',
-        padding: 18,
-      }}
-    >
-      {/* 头部 */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'baseline',
-          justifyContent: 'space-between',
-          gap: 8,
-        }}
-      >
-        <div style={{ minWidth: 0 }}>
-          <div style={{ color: '#0f766e', fontSize: 11, fontWeight: 700, letterSpacing: 1 }}>
-            家医袋 · [{SCENE_LABELS[summary.scene]}] · 复诊病情摘要
-          </div>
-          <div style={{ fontSize: 20, fontWeight: 800, marginTop: 4 }}>
-            {member.name}
-            <span style={{ color: '#64748b', fontSize: 12, fontWeight: 500, marginLeft: 6 }}>
-              {member.relation}
-            </span>
-          </div>
-        </div>
-        <div style={{ color: '#94a3b8', fontSize: 10, lineHeight: 1.5, textAlign: 'right', flexShrink: 0 }}>
-          生成
-          <br />
-          {formatStamp()}
-        </div>
-      </div>
-      <div style={{ color: '#64748b', fontSize: 11, marginTop: 2 }}>
-        患者自述与结构化档案摘要 | 供接诊医生参考
-      </div>
-
-      {/* 01 基本信息与既往史 */}
-      <ModuleBlock no="01" title="基本信息与既往史">
-        <div style={{ ...bodyTextStyle, fontWeight: 600 }}>
-          {summary.member.age} 岁 · {genderLabel}
-          {summary.member.bloodType ? ` · 血型 ${summary.member.bloodType}` : ''}
-        </div>
+    <div ref={exportRef} data-summary-card style={rootStyle}>
+      {/* 工具栏：纯阅读视图 + 打开聚焦编辑抽屉（导出时隐藏） */}
+      {!exporting && (
         <div
           style={{
-            background: summary.member.allergies.length > 0 ? '#dc2626' : '#f0fdf4',
-            border: summary.member.allergies.length > 0 ? 'none' : '1px solid #bbf7d0',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            marginBottom: 10,
+          }}
+        >
+          <span style={{ color: '#94a3b8', fontSize: 10.5, fontWeight: 600 }}>
+            医生阅读视图 · 可直接出示或导出
+          </span>
+          <button
+            type="button"
+            data-edit-toggle
+            onClick={onEdit}
+            style={{
+              minHeight: 44,
+              flexShrink: 0,
+              border: '1px solid #e2e8f0',
+              borderRadius: 999,
+              background: '#ffffff',
+              color: '#475569',
+              fontSize: 11.5,
+              fontWeight: 700,
+              padding: '0 14px',
+              cursor: 'pointer',
+            }}
+          >
+            ✏️ 编辑/补充主诉与诉求
+          </button>
+        </div>
+      )}
+
+      {/* SBAR 临床横幅：场景色 + 患者关键信息条 + 生成时间 */}
+      <div
+        data-summary-banner
+        style={{
+          background: sceneColors.primary,
+          borderRadius: 12,
+          color: '#ffffff',
+          padding: '12px 14px',
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'baseline',
+            justifyContent: 'space-between',
+            gap: 8,
+          }}
+        >
+          <div style={{ fontSize: 14.5, fontWeight: 800, letterSpacing: 0.3, minWidth: 0 }}>
+            复诊病情摘要 · {SCENE_LABELS[summary.scene]}
+          </div>
+          <div style={{ fontSize: 9.5, opacity: 0.85, flexShrink: 0, textAlign: 'right', lineHeight: 1.5 }}>
+            家医袋 · 生成
+            <br />
+            {formatStamp()}
+          </div>
+        </div>
+        <div style={{ fontSize: 12, fontWeight: 600, marginTop: 6, opacity: 0.95 }}>
+          {member.name}（{member.relation}） · {summary.member.age} 岁 · {genderLabel} · 血型{' '}
+          {summary.member.bloodType ?? '未记录'}
+        </div>
+      </div>
+
+      {/* 高危提醒条：过敏/手术/用药出血风险红条，否则安抚绿 pill */}
+      {riskItems.length > 0 ? (
+        <div
+          data-risk-bar
+          style={{
+            background: '#dc2626',
             borderRadius: 10,
-            color: summary.member.allergies.length > 0 ? '#ffffff' : '#166534',
-            fontSize: 12.5,
+            color: '#ffffff',
+            fontSize: 11.5,
             fontWeight: 700,
+            lineHeight: 1.6,
             marginTop: 8,
             padding: '8px 10px',
           }}
         >
+          🔴 高危提醒：{riskItems.join(' · ')}
+        </div>
+      ) : (
+        <div
+          data-risk-bar
+          style={{
+            display: 'inline-block',
+            background: '#f0fdf4',
+            border: '1px solid #bbf7d0',
+            borderRadius: 999,
+            color: '#166534',
+            fontSize: 11,
+            fontWeight: 700,
+            marginTop: 8,
+            padding: '5px 12px',
+          }}
+        >
+          🟢 无已知药物过敏 · 无高危用药提醒
+        </div>
+      )}
+      {/* 02 当前主诉 + 场景专属首屏速览（SBAR Situation 置顶，切场景首屏立即差异化） */}
+      <ModuleBlock no="02" title={SCENE_MODULE2_TITLES[summary.scene]}>
+        {/* V5-M1：通用场景存在趋势卡时不再渲染重复的绿色速览框（每个趋势只出现一次） */}
+        {(summary.scene !== 'general' || summary.trendAlerts.length === 0) && (
+          <div
+            data-scene-headline
+            style={{
+              background: sceneColors.soft,
+              border: `1px solid ${sceneColors.border}`,
+              borderRadius: 10,
+              color: sceneColors.primary,
+              fontSize: 11.5,
+              fontWeight: 700,
+              lineHeight: 1.6,
+              padding: '7px 9px',
+            }}
+          >
+            {summary.sceneHeadline}
+          </div>
+        )}
+
+        {summary.scene === 'general' && summary.trendAlerts.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8 }}>
+            {summary.trendAlerts.slice(0, 2).map((trend) => {
+              const ref = getLabRefById(trend.canonicalId);
+              const range = ref
+                ? pickRange(ref, member.gender as Gender, summary.member.age)
+                : undefined;
+              const rising = trend.trendAlert !== 'falling_toward_limit';
+              return (
+                <div
+                  key={trend.canonicalId}
+                  style={{
+                    background: '#fffbeb',
+                    border: '1px solid #fde68a',
+                    borderRadius: 10,
+                    color: '#92400e',
+                    fontSize: 11,
+                    lineHeight: 1.6,
+                    padding: '7px 9px',
+                  }}
+                >
+                  {trend.summary}
+                  <Sparkline
+                    points={trend.points}
+                    limit={rising ? range?.high : range?.low}
+                    limitLabel={rising ? '参考上限' : '参考下限'}
+                    ariaLabel={`${trend.standardName}趋势：${trend.points.map((point) => point.value).join(' → ')}`}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {summary.scene === 'pediatric' && (
+          <>
+            <div style={{ ...subLabelStyle, marginTop: 8 }}>近 7 天体温曲线</div>
+            {summary.feverCurve.length >= 2 ? (
+              <Sparkline
+                points={summary.feverCurve.map((point) => ({
+                  date: point.recordedAt.slice(0, 10),
+                  value: point.temperature,
+                }))}
+                limit={38.5}
+                limitLabel="发热线"
+                ariaLabel={`体温曲线：${summary.feverCurve.map((point) => point.temperature).join(' → ')}℃`}
+              />
+            ) : (
+              <div style={emptyTextStyle}>
+                {summary.feverCurve.length === 1
+                  ? `最近一次体温 ${summary.feverCurve[0].temperature}℃`
+                  : '近 7 天无体温记录'}
+              </div>
+            )}
+            <div style={{ ...subLabelStyle, marginTop: 8 }}>退烧药安全锁（24h）</div>
+            {summary.antipyreticStatus.map((status) => (
+              <div key={status.medClass} style={{ ...bodyTextStyle, fontSize: 11.5 }}>
+                {ANTIPYRETIC_RULES[status.medClass].label}：已用 {status.dosesLast24h}/
+                {status.maxDosesPer24h} 次 ·{' '}
+                {status.canTakeNow
+                  ? '当前可用'
+                  : status.blockReason === 'cooldown'
+                    ? `冷却中，还需 ${status.remainingCooldownMinutes} 分钟`
+                    : '24h 次数已达上限'}
+              </div>
+            ))}
+            <div style={{ ...subLabelStyle, marginTop: 8 }}>疫苗计划</div>
+            <div style={bodyTextStyle}>
+              {summary.nextVaccine
+                ? `💉 ${summary.nextVaccine.daysLeft} 天后接种 ${summary.nextVaccine.vaccineName}（${summary.nextVaccine.doseLabel}）`
+                : '暂无待接种计划'}
+            </div>
+            <div style={{ fontSize: 10, color: '#b91c1c', lineHeight: 1.6, marginTop: 6 }}>
+              红旗提醒：抽搐、精神萎靡难唤醒、皮疹压之不褪色、持续高热超72小时 → 立即就医
+            </div>
+          </>
+        )}
+
+        {/* V5-M1：皮肤身体图仅在编辑抽屉选中 ≥1 部位后渲染到主卡（只读） */}
+        {draft.dermRegions.length > 0 && (
+          <div style={{ marginTop: 8 }}>
+            <div style={subLabelStyle}>皮肤患处标注</div>
+            <DermBodyMapSvg selected={draft.dermRegions} />
+            {draft.dermSymptoms.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                {draft.dermSymptoms.map((symptom) => (
+                  <Chip key={symptom} text={symptom} tone="rose" active />
+                ))}
+              </div>
+            )}
+            <div style={{ ...bodyTextStyle, marginTop: 6 }}>
+              部位：{draft.dermRegions.join('、')}
+            </div>
+          </div>
+        )}
+
+        <div style={{ ...subLabelStyle, marginTop: 8 }}>当前主诉</div>
+        <div style={{ ...bodyTextStyle, fontWeight: 600 }}>{summary.chiefComplaint}</div>
+      </ModuleBlock>
+
+      {/* 01 基本信息与既往史（SBAR Background，紧凑：关键风险已置顶横幅） */}
+      <ModuleBlock no="01" title="基本信息与既往史">
+        <div style={{ ...bodyTextStyle, fontWeight: 600 }}>
+          {summary.member.age} 岁 · {genderLabel}
+          {summary.member.bloodType ? ` · 血型 ${summary.member.bloodType}` : ''} · 过敏史：
           {summary.member.allergies.length > 0
-            ? `过敏史（重要）：${summary.member.allergies.join('、')}`
+            ? summary.member.allergies.join('、')
             : '无已知药物过敏'}
         </div>
-        <div style={{ marginTop: 8 }}>
+        <div style={{ marginTop: 6 }}>
           <div style={subLabelStyle}>确诊慢病</div>
           {summary.member.chronicConditions.length > 0 ? (
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 5 }}>
@@ -493,37 +636,6 @@ export default function FollowUpSummaryCard({
         </div>
       </ModuleBlock>
 
-      {/* 02 当前主诉 */}
-      <ModuleBlock no="02" title="当前主诉">
-        {exporting ? (
-          <div style={{ ...bodyTextStyle, fontWeight: 600 }}>{summary.chiefComplaint}</div>
-        ) : (
-          <>
-            <div style={{ ...bodyTextStyle, fontWeight: 600 }}>{summary.chiefComplaint}</div>
-            <input
-              type="text"
-              value={chiefOverride}
-              onChange={(event) => setChiefOverride(event.target.value)}
-              placeholder="快捷修改主诉（留空则按症状日记自动生成）"
-              aria-label="快捷修改主诉"
-              data-chief-edit
-              style={{
-                width: '100%',
-                marginTop: 6,
-                border: '1px solid #e2e8f0',
-                borderRadius: 10,
-                background: '#f8fafc',
-                color: '#334155',
-                fontSize: 12,
-                padding: '9px 10px',
-                outline: 'none',
-                boxSizing: 'border-box',
-              }}
-            />
-          </>
-        )}
-      </ModuleBlock>
-
       {/* 03 病程时间轴 */}
       <ModuleBlock no="03" title="病程时间轴">
         <div style={{ display: 'flex', gap: 2 }}>
@@ -534,7 +646,7 @@ export default function FollowUpSummaryCard({
                   style={{
                     flex: 1,
                     height: 2,
-                    background: index === 0 ? 'transparent' : '#99f6e4',
+                    background: index === 0 ? 'transparent' : 'var(--fup-accent-border, #99f6e4)',
                   }}
                 />
                 <div
@@ -542,7 +654,7 @@ export default function FollowUpSummaryCard({
                     width: 10,
                     height: 10,
                     borderRadius: 999,
-                    background: node.date ? '#0d9488' : '#cbd5e1',
+                    background: node.date ? 'var(--fup-accent, #0d9488)' : '#cbd5e1',
                     flexShrink: 0,
                   }}
                 />
@@ -551,11 +663,20 @@ export default function FollowUpSummaryCard({
                     flex: 1,
                     height: 2,
                     background:
-                      index === summary.timeline.length - 1 ? 'transparent' : '#99f6e4',
+                      index === summary.timeline.length - 1
+                        ? 'transparent'
+                        : 'var(--fup-accent-border, #99f6e4)',
                   }}
                 />
               </div>
-              <div style={{ fontSize: 9.5, fontWeight: 800, color: '#0f766e', marginTop: 3 }}>
+              <div
+                style={{
+                  fontSize: 9.5,
+                  fontWeight: 800,
+                  color: 'var(--fup-accent, #0f766e)',
+                  marginTop: 3,
+                }}
+              >
                 {node.label}
               </div>
               <div style={{ fontSize: 9, color: '#64748b', marginTop: 1 }}>
@@ -586,117 +707,8 @@ export default function FollowUpSummaryCard({
           marginTop: 14,
         }}
       >
-        <ModuleBlock no="04" title="症状分布与核心指标" style={{ marginTop: 0 }}>
-          {summary.scene === 'dermatology' ? (
-            <>
-              <DermBodyMapSvg
-                selected={dermRegions}
-                onToggle={
-                  exporting
-                    ? undefined
-                    : (region) => setDermRegions((prev) => toggleIn(prev, region))
-                }
-              />
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
-                {(exporting ? dermSymptoms : [...DERM_SYMPTOMS]).map((symptom) => (
-                  <Chip
-                    key={symptom}
-                    text={symptom}
-                    tone="rose"
-                    active={dermSymptoms.includes(symptom)}
-                    onClick={
-                      exporting
-                        ? undefined
-                        : () => setDermSymptoms((prev) => toggleIn(prev, symptom))
-                    }
-                  />
-                ))}
-                {exporting && dermSymptoms.length === 0 && (
-                  <span style={emptyTextStyle}>未标注表现</span>
-                )}
-              </div>
-              <div style={{ ...bodyTextStyle, marginTop: 6 }}>
-                部位：{dermRegions.length > 0 ? dermRegions.join('、') : '未标注'}
-              </div>
-            </>
-          ) : summary.scene === 'pediatric' ? (
-            <>
-              <div style={subLabelStyle}>近 7 天体温曲线</div>
-              {summary.feverCurve.length >= 2 ? (
-                <Sparkline
-                  points={summary.feverCurve.map((point) => ({
-                    date: point.recordedAt.slice(0, 10),
-                    value: point.temperature,
-                  }))}
-                  limit={38.5}
-                  limitLabel="发热参考"
-                  ariaLabel={`体温曲线：${summary.feverCurve.map((point) => point.temperature).join(' → ')}℃`}
-                />
-              ) : (
-                <div style={emptyTextStyle}>
-                  {summary.feverCurve.length === 1
-                    ? `最近一次体温 ${summary.feverCurve[0].temperature}℃`
-                    : '近 7 天无体温记录'}
-                </div>
-              )}
-              <div style={{ ...subLabelStyle, marginTop: 8 }}>退烧药安全锁（24h）</div>
-              {summary.antipyreticStatus.map((status) => (
-                <div key={status.medClass} style={{ ...bodyTextStyle, fontSize: 11.5 }}>
-                  {ANTIPYRETIC_RULES[status.medClass].label}：已用 {status.dosesLast24h}/
-                  {status.maxDosesPer24h} 次 ·{' '}
-                  {status.canTakeNow
-                    ? '当前可用'
-                    : status.blockReason === 'cooldown'
-                      ? `冷却中，还需 ${status.remainingCooldownMinutes} 分钟`
-                      : '24h 次数已达上限'}
-                </div>
-              ))}
-              <div style={{ ...subLabelStyle, marginTop: 8 }}>疫苗计划</div>
-              <div style={bodyTextStyle}>
-                {summary.nextVaccine
-                  ? `💉 ${summary.nextVaccine.daysLeft} 天后接种 ${summary.nextVaccine.vaccineName}（${summary.nextVaccine.doseLabel}）`
-                  : '暂无待接种计划'}
-              </div>
-              <div style={{ fontSize: 10, color: '#b91c1c', lineHeight: 1.6, marginTop: 6 }}>
-                红旗提醒：抽搐、精神萎靡难唤醒、皮疹压之不褪色、持续高热超72小时 → 立即就医
-              </div>
-            </>
-          ) : (
-            <>
-              {summary.trendAlerts.length > 0 && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {summary.trendAlerts.slice(0, 2).map((trend) => {
-                    const ref = getLabRefById(trend.canonicalId);
-                    const range = ref
-                      ? pickRange(ref, member.gender as Gender, summary.member.age)
-                      : undefined;
-                    const rising = trend.trendAlert !== 'falling_toward_limit';
-                    return (
-                      <div
-                        key={trend.canonicalId}
-                        style={{
-                          background: '#fffbeb',
-                          border: '1px solid #fde68a',
-                          borderRadius: 10,
-                          color: '#92400e',
-                          fontSize: 11,
-                          lineHeight: 1.6,
-                          padding: '7px 9px',
-                        }}
-                      >
-                        {trend.summary}
-                        <Sparkline
-                          points={trend.points}
-                          limit={rising ? range?.high : range?.low}
-                          limitLabel={rising ? '参考上限' : '参考下限'}
-                          ariaLabel={`${trend.standardName}趋势：${trend.points.map((point) => point.value).join(' → ')}`}
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-              <div style={{ ...subLabelStyle, marginTop: 8 }}>近期异常指标</div>
+        <ModuleBlock no="04" title="核心指标与检验异常" style={{ marginTop: 0 }}>
+              <div style={subLabelStyle}>近期异常指标</div>
               {summary.abnormalLabs.length > 0 ? (
                 summary.abnormalLabs.map((item) => {
                   const meta =
@@ -750,8 +762,6 @@ export default function FollowUpSummaryCard({
               ) : (
                 <div style={emptyTextStyle}>近期检验未见超出参考范围的指标</div>
               )}
-            </>
-          )}
         </ModuleBlock>
 
         <ModuleBlock no="05" title="治疗记录" style={{ marginTop: 0 }}>
@@ -816,126 +826,38 @@ export default function FollowUpSummaryCard({
         </ModuleBlock>
       </div>
 
-      {/* 06 病情照片对比：0 照片导出时完全隐藏 */}
+      {/* 06 病情照片对比：只读展示，上传/更换/删除均在编辑抽屉内完成 */}
       {showPhotoModule && (
         <ModuleBlock no="06" title="病情照片对比">
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
             {(['before', 'during', 'current'] as const).map((stage) => {
               const photo = photoByStage(stage);
-              if (exporting && !photo) return null;
+              if (!photo) return null;
               return (
                 <div key={stage} style={{ minWidth: 0 }}>
                   <div style={{ ...subLabelStyle, textAlign: 'center' }}>{STAGE_LABELS[stage]}</div>
-                  {photo ? (
-                    <div style={{ marginTop: 4 }}>
-                      <img
-                        src={photo.dataUrl}
-                        alt={`${STAGE_LABELS[stage]}照片`}
-                        style={{
-                          width: '100%',
-                          aspectRatio: '3 / 4',
-                          objectFit: 'cover',
-                          borderRadius: 10,
-                          border: '1px solid #e2e8f0',
-                          display: 'block',
-                        }}
-                      />
-                      <div style={{ color: '#94a3b8', fontSize: 9.5, textAlign: 'center', marginTop: 2 }}>
-                        {photo.takenDate}
-                      </div>
-                      {!exporting && (
-                        <div style={{ display: 'flex', gap: 4, marginTop: 3 }}>
-                          <button
-                            type="button"
-                            onClick={() => handlePickPhoto(stage)}
-                            disabled={photoBusy}
-                            style={{
-                              flex: 1,
-                              border: '1px solid #e2e8f0',
-                              borderRadius: 8,
-                              background: '#f8fafc',
-                              color: '#475569',
-                              fontSize: 10,
-                              padding: '6px 0',
-                              cursor: 'pointer',
-                            }}
-                          >
-                            更换
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeletePhoto(photo.id)}
-                            style={{
-                              flex: 1,
-                              border: '1px solid #fecaca',
-                              borderRadius: 8,
-                              background: '#fef2f2',
-                              color: '#b91c1c',
-                              fontSize: 10,
-                              padding: '6px 0',
-                              cursor: 'pointer',
-                            }}
-                          >
-                            删除
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => handlePickPhoto(stage)}
-                      disabled={photoBusy}
-                      data-photo-upload={stage}
+                  <div style={{ marginTop: 4 }}>
+                    <img
+                      src={photo.dataUrl}
+                      alt={`${STAGE_LABELS[stage]}照片`}
                       style={{
                         width: '100%',
                         aspectRatio: '3 / 4',
-                        marginTop: 4,
-                        border: '1.5px dashed #cbd5e1',
+                        objectFit: 'cover',
                         borderRadius: 10,
-                        background: '#f8fafc',
-                        color: '#94a3b8',
-                        fontSize: 11,
-                        cursor: 'pointer',
+                        border: '1px solid #e2e8f0',
+                        display: 'block',
                       }}
-                    >
-                      {photoBusy ? '处理中…' : '+ 上传'}
-                    </button>
-                  )}
+                    />
+                    <div style={{ color: '#94a3b8', fontSize: 9.5, textAlign: 'center', marginTop: 2 }}>
+                      {photo.takenDate}
+                    </div>
+                  </div>
                 </div>
               );
             })}
           </div>
-          {photoError && (
-            <div style={{ color: '#b91c1c', fontSize: 11, marginTop: 6 }}>{photoError}</div>
-          )}
-          {!exporting && (
-            <div style={{ color: '#94a3b8', fontSize: 10, marginTop: 6 }}>
-              照片仅存本机（自动压缩 ≤300KB），不会上传云端
-            </div>
-          )}
         </ModuleBlock>
-      )}
-      {!exporting && !summary.hasPhotos && !photoPanelOpen && (
-        <button
-          type="button"
-          data-photo-toggle
-          onClick={() => setPhotoPanelOpen(true)}
-          style={{
-            marginTop: 12,
-            border: '1px dashed #99f6e4',
-            borderRadius: 10,
-            background: '#f0fdfa',
-            color: '#0f766e',
-            fontSize: 12,
-            fontWeight: 600,
-            padding: '9px 12px',
-            width: '100%',
-            cursor: 'pointer',
-          }}
-        >
-          + 添加三阶段对比照
-        </button>
       )}
 
       {/* 07 诱发因素、禁忌与日常护理 */}
@@ -955,14 +877,15 @@ export default function FollowUpSummaryCard({
           <ul style={{ margin: '4px 0 0', padding: 0, listStyle: 'none' }}>
             {summary.dietaryWarnings.map((item) => (
               <li
-                key={`${item.drugName}-${item.warning}`}
+                key={item.warning}
                 style={{
                   color: item.severity === 'critical' ? '#b91c1c' : '#92400e',
                   fontSize: 11.5,
                   lineHeight: 1.7,
                 }}
               >
-                · {item.drugName}：{item.warning}
+                · {item.severity === 'critical' ? '🔴' : '🟡'} {item.warning}（
+                {item.drugNames.join('、')}）
               </li>
             ))}
           </ul>
@@ -981,64 +904,20 @@ export default function FollowUpSummaryCard({
         )}
       </ModuleBlock>
 
-      {/* 08 本次复诊诉求 */}
+      {/* 08 本次复诊诉求（只读，编辑在抽屉内完成） */}
       <ModuleBlock no="08" title="本次复诊诉求">
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-          {(exporting ? appeals : summary.appealOptions).map((appeal) => (
-            <Chip
-              key={appeal}
-              text={appeal}
-              tone="teal"
-              active={appeals.includes(appeal)}
-              onClick={
-                exporting ? undefined : () => setAppeals((prev) => toggleIn(prev, appeal))
-              }
-            />
+          {draft.appeals.map((appeal) => (
+            <Chip key={appeal} text={appeal} tone="teal" active />
           ))}
-          {exporting && appeals.length === 0 && !customAppeal.trim() && (
+          {draft.appeals.length === 0 && !draft.customAppeal.trim() && (
             <span style={emptyTextStyle}>未填写</span>
           )}
         </div>
-        {exporting ? (
-          customAppeal.trim() && (
-            <div style={{ ...bodyTextStyle, marginTop: 6 }}>其他诉求：{customAppeal.trim()}</div>
-          )
-        ) : (
-          <input
-            type="text"
-            value={customAppeal}
-            onChange={(event) => setCustomAppeal(event.target.value)}
-            placeholder="其他诉求（一句话补充）"
-            aria-label="其他复诊诉求"
-            data-appeal-custom
-            style={{
-              width: '100%',
-              marginTop: 8,
-              border: '1px solid #e2e8f0',
-              borderRadius: 10,
-              background: '#f8fafc',
-              color: '#334155',
-              fontSize: 12,
-              padding: '9px 10px',
-              outline: 'none',
-              boxSizing: 'border-box',
-            }}
-          />
+        {draft.customAppeal.trim() && (
+          <div style={{ ...bodyTextStyle, marginTop: 6 }}>其他诉求：{draft.customAppeal.trim()}</div>
         )}
       </ModuleBlock>
-
-      {/* 隐藏文件选择器 */}
-      {!exporting && (
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/*"
-          style={{ display: 'none' }}
-          aria-hidden="true"
-          tabIndex={-1}
-          onChange={(event) => void handlePhotoFile(event.target.files?.[0])}
-        />
-      )}
 
       {/* 页脚免责声明 */}
       <div

@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -47,6 +48,7 @@ import {
   computeMedStats,
 } from '../engine/snapshotBuilder';
 import { collectDietaryWarnings } from '../engine/cdssChecker';
+import type { CaptureDocType } from '../services/aiClient';
 import AiAssistantDrawer from '../components/AiAssistantDrawer';
 import KnowledgeLookupModal from '../components/KnowledgeLookupModal';
 import {
@@ -66,6 +68,7 @@ interface PouchDetailProps {
   member: MemberPouch;
   onBack: () => void;
   onOpenIce: () => void;
+  onOpenCapture?: (docType: CaptureDocType) => void;
 }
 
 type TabKey = 'timeline' | 'labs' | 'meds';
@@ -820,6 +823,7 @@ export default function PouchDetail({
   member,
   onBack,
   onOpenIce,
+  onOpenCapture,
 }: PouchDetailProps) {
   const [tab, setTab] = useState<TabKey>('timeline');
   const [visits, setVisits] = useState<VisitRecord[]>([]);
@@ -836,6 +840,9 @@ export default function PouchDetail({
   const [speechNotice, setSpeechNotice] = useState('');
   const [aiOpen, setAiOpen] = useState(false);
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
+  const [knowledgeQuery, setKnowledgeQuery] = useState<string | undefined>(
+    undefined,
+  );
   const [symptoms, setSymptoms] = useState<SymptomRecord[]>([]);
   const [timelineView, setTimelineView] = useState<'visits' | 'symptoms'>(
     'visits',
@@ -871,6 +878,23 @@ export default function PouchDetail({
   useEffect(() => {
     void load();
   }, [load]);
+
+  // V5-M1：进入/切换成员时滚动复位到顶部（window + 桌面端滚动容器）
+  const rootRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    window.scrollTo(0, 0);
+    let el: HTMLElement | null = rootRef.current;
+    while (el) {
+      const { overflowY } = getComputedStyle(el);
+      if (
+        (overflowY === 'auto' || overflowY === 'scroll') &&
+        el.scrollHeight > el.clientHeight
+      ) {
+        el.scrollTo(0, 0);
+      }
+      el = el.parentElement;
+    }
+  }, [member.id]);
 
   useEffect(() => {
     return () => {
@@ -1031,7 +1055,7 @@ export default function PouchDetail({
   }${
     dietaryWarnings.length > 0
       ? `请注意服药饮食与行为禁忌：${dietaryWarnings
-          .map((item) => `${item.drugName}，${item.warning}`)
+          .map((item) => `${item.drugNames.join('、')}，${item.warning}`)
           .join('；')}。`
       : ''
   }`;
@@ -1072,7 +1096,7 @@ export default function PouchDetail({
   );
 
   return (
-    <main className="mx-auto min-h-dvh w-full max-w-[430px] px-4 pb-28 pt-1">
+    <main ref={rootRef} className="mx-auto min-h-dvh w-full max-w-[430px] px-4 pb-28 pt-1">
       <header className="sticky top-0 z-20 -mx-4 border-b border-slate-200/70 bg-slate-50/95 px-4 pb-2 pt-1 backdrop-blur">
         <div className="flex h-11 items-center gap-1">
           <button
@@ -1172,7 +1196,19 @@ export default function PouchDetail({
         <KnowledgeLookupModal
           members={[member]}
           defaultMemberId={member.id}
-          onClose={() => setKnowledgeOpen(false)}
+          initialGuideQuery={knowledgeQuery}
+          onClose={() => {
+            setKnowledgeOpen(false);
+            setKnowledgeQuery(undefined);
+          }}
+          onCaptureDrug={
+            onOpenCapture
+              ? () => {
+                  setKnowledgeOpen(false);
+                  onOpenCapture('drug_box');
+                }
+              : undefined
+          }
         />
       )}
 
@@ -1527,6 +1563,21 @@ export default function PouchDetail({
                           ) : (
                             content
                           )}
+                          {(item.status === 'high' ||
+                            item.status === 'low' ||
+                            item.status === 'red_flag') && (
+                            <button
+                              type="button"
+                              data-lab-rag-link
+                              onClick={() => {
+                                setKnowledgeQuery(item.standardName);
+                                setKnowledgeOpen(true);
+                              }}
+                              className="flex min-h-11 items-center gap-1 rounded-lg px-1 text-[11px] font-medium text-teal-700 active:bg-teal-50"
+                            >
+                              📚 端侧 RAG 指南依据 →
+                            </button>
+                          )}
                         </li>
                       );
                     })}
@@ -1561,13 +1612,29 @@ export default function PouchDetail({
               <h3 className="text-sm font-bold text-amber-800">
                 ⚠️ 长辈服药饮食与行为禁忌
               </h3>
-              <ul className="mt-1.5 space-y-1 text-xs leading-5 text-amber-800">
-                {dietaryWarnings.map((item) => (
-                  <li key={`${item.drugName}-${item.warning}`}>
-                    · {item.drugName}：{item.warning}
-                  </li>
-                ))}
-              </ul>
+              {(
+                [
+                  { tier: 'critical', title: '🔴 高危红线', cls: 'text-red-700' },
+                  { tier: 'caution', title: '🟡 日常注意', cls: 'text-amber-800' },
+                ] as const
+              ).map(({ tier, title, cls }) => {
+                const items = dietaryWarnings.filter(
+                  (item) => item.severity === tier,
+                );
+                if (items.length === 0) return null;
+                return (
+                  <div key={tier} data-dietary-tier={tier} className="mt-2">
+                    <p className={`text-xs font-bold ${cls}`}>{title}</p>
+                    <ul className={`mt-1 space-y-1 text-xs leading-5 ${cls}`}>
+                      {items.map((item) => (
+                        <li key={item.warning}>
+                          · {item.warning}（{item.drugNames.join('、')}）
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                );
+              })}
               <p className="mt-1.5 text-[10px] text-amber-600">
                 来自药品说明书规则库，具体请遵医嘱
               </p>
@@ -1847,7 +1914,7 @@ export default function PouchDetail({
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart
                   data={chartSeries}
-                  margin={{ top: 8, right: 8, left: -16, bottom: 0 }}
+                  margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
                 >
                   <CartesianGrid
                     strokeDasharray="3 3"
@@ -1866,7 +1933,7 @@ export default function PouchDetail({
                     tick={{ fontSize: 10, fill: '#94a3b8' }}
                     axisLine={false}
                     tickLine={false}
-                    width={40}
+                    width={44}
                   />
                   {!chartRef.isBmi &&
                     chartRange?.low != null &&

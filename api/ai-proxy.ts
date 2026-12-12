@@ -2,7 +2,7 @@
  * M5 · 无状态 AI 代理（Vercel Edge / Cloudflare Workers 兼容，仅用 Web 标准 API）。
  * - action=vision_extract：VLM 严格 JSON 结构化提取
  * - action=chat_stream：LLM SSE 流式解读 / RAG 问答
- * - 限流：每设备 10 次/日 + 全局 200 次/日（BYOK 头直通免限流）
+ * - 限流：每设备 30 次/分钟（滑动窗口）+ 全局 600 次/日（BYOK 头直通免限流）
  * - 零 PHI 落盘：请求体仅在内存中转发，不写任何存储。
  */
 
@@ -21,13 +21,13 @@ interface ByokConfig {
   model?: string;
 }
 
-const DEVICE_DAILY_CAP = 10;
-const GLOBAL_DAILY_CAP = 200;
+const DEVICE_RATE_PER_MIN = 30;
+const GLOBAL_DAILY_CAP = 600;
 const RATE_LIMIT_MESSAGE =
-  '今日公网体验额度已用完，可在设置中填入个人 API Key 继续使用';
+  '请求过于频繁（每分钟最多 30 次）或今日公网体验额度已用完，请稍后再试，或在设置中填入个人 API Key 继续使用';
 
 /** 内存级限流计数（单 isolate 内有效；无状态、不落盘）。 */
-const deviceCounters = new Map<string, { day: string; count: number }>();
+const deviceWindows = new Map<string, number[]>();
 let globalCounter = { day: '', count: 0 };
 
 function today(): string {
@@ -38,13 +38,16 @@ function checkRateLimit(deviceId: string): boolean {
   const day = today();
   if (globalCounter.day !== day) globalCounter = { day, count: 0 };
   if (globalCounter.count >= GLOBAL_DAILY_CAP) return false;
-  let device = deviceCounters.get(deviceId);
-  if (!device || device.day !== day) {
-    device = { day, count: 0 };
-    deviceCounters.set(deviceId, device);
+  const now = Date.now();
+  const stamps = (deviceWindows.get(deviceId) ?? []).filter(
+    (t) => now - t < 60_000,
+  );
+  if (stamps.length >= DEVICE_RATE_PER_MIN) {
+    deviceWindows.set(deviceId, stamps);
+    return false;
   }
-  if (device.count >= DEVICE_DAILY_CAP) return false;
-  device.count += 1;
+  stamps.push(now);
+  deviceWindows.set(deviceId, stamps);
   globalCounter.count += 1;
   return true;
 }
@@ -536,7 +539,12 @@ const CHAT_SYSTEM_PROMPT = `你是「家医袋」健康信息整理助手。仅�
 2. status 为 unknown 的指标没有参考区间，不得给出正常/异常判断。
 3. 回答使用简体中文，通俗、面向家属；涉及风险时提醒咨询医生或药师。
 4. mode=snapshot_explain：用通俗语言解释快照中的异常指标、趋势预警与用药安全警报，最后给出「下次复诊建议问医生的 3 个具体问题」。
-5. mode=rag_qa：仅依据提供的指南片段（白名单）回答，引用来源名称与标题；片段不足以回答时明确说明「白名单指南未覆盖该问题」，不要凭记忆编造指南内容。`;
+5. mode=rag_qa：仅依据提供的指南片段与药品说明书（白名单）回答；片段不足以回答时明确说明「白名单指南未覆盖该问题」，不要凭记忆编造指南内容。
+6. 引用标签硬性要求：每条医学结论句末必须原样附上所用片段的 citationTag（格式为 [指南#编号] 或 [说明书:药名]，如 [指南#12]、[说明书:阿司匹林]）；只能引用本次提供片段中真实存在的标签，严禁编造或改写标签。`;
+
+const UPSTREAM_HEADER_TIMEOUT_MS = 15_000;
+const UPSTREAM_JSON_TIMEOUT_MS = 30_000;
+const STREAM_IDLE_TIMEOUT_MS = 20_000;
 
 async function handleChatStream(
   body: Record<string, unknown>,
@@ -546,6 +554,8 @@ async function handleChatStream(
   const userQuery = typeof body.userQuery === 'string' ? body.userQuery : '';
   const snapshot = body.snapshot ?? null;
   const ragSnippets = Array.isArray(body.ragSnippets) ? body.ragSnippets : [];
+  // stream:false → 快速 JSON 返回（SSE 被平台缓冲/挂起时的兼容路径）
+  const wantsJson = body.stream === false;
 
   const userContent = [
     `mode: ${mode}`,
@@ -553,6 +563,26 @@ async function handleChatStream(
     `DeterministicSnapshot（唯一事实来源）:\n${JSON.stringify(snapshot)}`,
     `白名单指南片段:\n${JSON.stringify(ragSnippets)}`,
   ].join('\n\n');
+
+  const upstreamPayload: Record<string, unknown> = {
+    model: config.chatModel,
+    stream: !wantsJson,
+    temperature: 0.3,
+    max_tokens: 1500,
+    messages: [
+      { role: 'system', content: CHAT_SYSTEM_PROMPT },
+      { role: 'user', content: userContent },
+    ],
+  };
+  // 阿里云 MaaS 等兼容端点的 qwen 默认开启长思考（首字 >15s），显式关闭；
+  // OpenAI 官方端点会拒绝未知参数，不传。
+  if (!config.baseUrl.includes('api.openai.com')) {
+    upstreamPayload.enable_thinking = false;
+  }
+
+  const timeoutController = new AbortController();
+  const timeoutMs = wantsJson ? UPSTREAM_JSON_TIMEOUT_MS : UPSTREAM_HEADER_TIMEOUT_MS;
+  const timeoutTimer = setTimeout(() => timeoutController.abort(), timeoutMs);
 
   let upstream: Response;
   try {
@@ -562,23 +592,54 @@ async function handleChatStream(
         'Content-Type': 'application/json',
         Authorization: `Bearer ${config.apiKey}`,
       },
-      body: JSON.stringify({
-        model: config.chatModel,
-        stream: true,
-        temperature: 0.3,
-        max_tokens: 1500,
-        messages: [
-          { role: 'system', content: CHAT_SYSTEM_PROMPT },
-          { role: 'user', content: userContent },
-        ],
-      }),
+      body: JSON.stringify(upstreamPayload),
+      signal: timeoutController.signal,
     });
   } catch {
+    clearTimeout(timeoutTimer);
+    if (timeoutController.signal.aborted) {
+      return jsonResponse(504, {
+        error: 'UPSTREAM_TIMEOUT',
+        message: `AI 服务 ${timeoutMs / 1000} 秒未响应，已终止连接，请重试`,
+      });
+    }
     return jsonResponse(502, {
       error: 'UPSTREAM_NETWORK',
       message: '无法连接 AI 服务，请检查网络后重试',
     });
   }
+
+  if (wantsJson) {
+    try {
+      if (!upstream.ok) {
+        return jsonResponse(502, {
+          error: 'UPSTREAM_ERROR',
+          message: `AI 服务返回错误（${upstream.status}），请稍后重试`,
+        });
+      }
+      const data = (await upstream.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const answer = data.choices?.[0]?.message?.content ?? '';
+      if (!answer.trim()) {
+        return jsonResponse(502, {
+          error: 'EMPTY_UPSTREAM_ANSWER',
+          message: 'AI 服务返回空内容，请重试',
+        });
+      }
+      return jsonResponse(200, { answer });
+    } catch {
+      return jsonResponse(504, {
+        error: 'UPSTREAM_TIMEOUT',
+        message: 'AI 服务响应超时或中断，请重试',
+      });
+    } finally {
+      clearTimeout(timeoutTimer);
+    }
+  }
+
+  // 流式：超时仅约束响应头到达，避免中途掐断正常长回答
+  clearTimeout(timeoutTimer);
 
   if (!upstream.ok || !upstream.body) {
     return jsonResponse(502, {
@@ -595,9 +656,27 @@ async function handleChatStream(
       const decoder = new TextDecoder();
       let buffer = '';
       const emitDone = () => controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+      // 空闲看门狗：上游 20 秒无任何字节 → 终止并回错误帧，绝不挂起连接
+      const readChunk = () =>
+        new Promise<Awaited<ReturnType<typeof reader.read>>>((resolve, reject) => {
+          const timer = setTimeout(
+            () => reject(new Error('IDLE_TIMEOUT')),
+            STREAM_IDLE_TIMEOUT_MS,
+          );
+          reader.read().then(
+            (result) => {
+              clearTimeout(timer);
+              resolve(result);
+            },
+            (err) => {
+              clearTimeout(timer);
+              reject(err);
+            },
+          );
+        });
       try {
         for (;;) {
-          const { done, value } = await reader.read();
+          const { done, value } = await readChunk();
           if (done) break;
           buffer += decoder.decode(value, { stream: true });
           let newlineIndex = buffer.indexOf('\n');
@@ -627,10 +706,15 @@ async function handleChatStream(
         }
         emitDone();
         controller.close();
-      } catch {
+      } catch (err) {
+        void reader.cancel().catch(() => {});
+        const message =
+          err instanceof Error && err.message === 'IDLE_TIMEOUT'
+            ? 'AI 服务长时间无输出，已终止连接，请重试'
+            : '连接中断，内容可能不完整，请重试';
         controller.enqueue(
           encoder.encode(
-            `data: ${JSON.stringify({ error: 'STREAM_INTERRUPTED', message: '连接中断，内容可能不完整，请重试' })}\n\n`,
+            `data: ${JSON.stringify({ error: 'STREAM_INTERRUPTED', message })}\n\n`,
           ),
         );
         emitDone();

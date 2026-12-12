@@ -1,6 +1,6 @@
 /**
- * V4-M5 验收脚本：44 条临床边界断言，直接加载 src/engine/*.ts（Node >= 23.6 原生类型剥离）。
- * 运行：node scripts/verify_rules.mjs   DoD：退出码 0 且打印 44/44 PASS
+ * V5-M4 验收脚本：50 条临床边界断言，直接加载 src/engine/*.ts（Node >= 23.6 原生类型剥离）。
+ * 运行：node scripts/verify_rules.mjs   DoD：退出码 0 且打印 50/50 PASS
  */
 import { registerHooks } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -47,8 +47,9 @@ const { redactPii } = await import('../src/engine/pdfReportParser.ts');
 const { buildDeterministicSnapshot, computeMedStats, buildFollowUpSummary, resolveDefaultScene } = await import(
   '../src/engine/snapshotBuilder.ts'
 );
+const { runTransparentRagPipeline } = await import('../src/engine/ragEngine.ts');
 
-const TOTAL = 44;
+const TOTAL = 50;
 let passed = 0;
 let failed = 0;
 function check(no, name, cond, detail = '') {
@@ -234,18 +235,17 @@ check(34, '对乙酰氨基酚 4.5h 前服用（24h 内 2 次）→ 可服', (() 
 // ---------- V3：饮食禁忌聚合 & 快照手术输血/症状 ----------
 const statin = mkMed({ id: 'med_dad_statin', brandName: '立普妥', genericName: '阿托伐他汀钙片', activeIngredients: ['阿托伐他汀'] });
 const cefixime = mkMed({ id: 'med_cefixime', brandName: '世福素', genericName: '头孢克肟胶囊', activeIngredients: ['头孢克肟'], allergyClass: '头孢菌素类' });
-check(35, 'collectDietaryWarnings：他汀忌西柚 + 头孢严禁饮酒', (() => {
+check(35, 'collectDietaryWarnings：他汀忌西柚 + 头孢严禁饮酒（语义合并列涉及药物）', (() => {
   const warnings = collectDietaryWarnings([statin, cefixime]);
-  const statinW = warnings.find((w) => w.drugName === '立普妥');
-  const cephW = warnings.find((w) => w.drugName === '世福素');
-  return Boolean(statinW?.warning.includes('忌食西柚'))
-    && Boolean(cephW && /严禁饮酒|禁酒/.test(cephW.warning));
+  const grapefruit = warnings.find((w) => w.drugNames.includes('立普妥') && w.warning.includes('忌食西柚'));
+  const alcohol = warnings.find((w) => w.drugNames.includes('世福素') && /严禁饮酒|禁酒/.test(w.warning));
+  return Boolean(grapefruit) && Boolean(alcohol) && alcohol.severity === 'critical';
 })());
 check(36, '爸爸快照含 surgeries/transfusions/dietaryWarnings', (() => {
   const snap = buildDeterministicSnapshot(dad, dadLabs, [dadAmlodipine, statin], NOW);
   return snap.member.surgeries.includes('2019年 腹腔镜胆囊切除术')
     && snap.member.transfusions.includes('无输血史')
-    && snap.dietaryWarnings.some((w) => w.drugName === '立普妥' && w.warning.includes('西柚'));
+    && snap.dietaryWarnings.some((w) => w.drugNames.includes('立普妥') && w.warning.includes('西柚'));
 })());
 check(37, '快照近 7 天症状：2 天前含入、8 天前排除', (() => {
   const mkSym = (daysAgo, name) => ({
@@ -321,6 +321,80 @@ check(44, 'checkMedicareImport 批量：压氏达重复氨氯地平 + 阿莫仙�
     && dup?.severity === 'critical' && dup.matchedIngredientOrClass === '氨氯地平'
     && allergy?.severity === 'critical' && allergy.matchedIngredientOrClass === '青霉素类'
     && checks[0].dietaryWarnings.length > 0;
+})());
+
+// ---------- V4.5-M4：饮食禁忌语义去重分级 + 时间轴严格升序 ----------
+check(45, '奶奶五药禁忌语义去重 ≤6 条且 critical 红线排前', (() => {
+  const warnings = collectDietaryWarnings(grandmaMeds);
+  const firstCaution = warnings.findIndex((w) => w.severity === 'caution');
+  const lastCritical = warnings.map((w) => w.severity).lastIndexOf('critical');
+  const alcohol = warnings.find((w) => w.warning.includes('饮酒') && w.drugNames.length >= 4);
+  return warnings.length > 0 && warnings.length <= 6
+    && (firstCaution === -1 || lastCritical < firstCaution)
+    && Boolean(alcohol) && alcohol.severity === 'critical';
+})());
+check(46, 'buildFollowUpSummary 时间轴严格升序（无日期节点靠后、本次复诊恒末位）', (() => {
+  const visits = [
+    { id: 'v_late', memberId: 'm_dad', visitDate: '2026-09-20', hospital: '市第一人民医院', department: '心内科', chiefComplaint: '血压复诊', diagnosis: '高血压', attachments: [], linkedLabIds: [], linkedMedIds: [] },
+    { id: 'v_early', memberId: 'm_dad', visitDate: '2026-03-05', hospital: '市第二人民医院', department: '内分泌科', chiefComplaint: '血糖复查', diagnosis: '', attachments: [], linkedLabIds: [], linkedMedIds: [] },
+  ];
+  const withVisits = buildFollowUpSummary(dad, dadLabs, [dadAmlodipine, dadMetformin], visits, { now: NOW });
+  const dated = withVisits.timeline.filter((n) => n.date);
+  const ascending = dated.every((n, i) => i === 0 || dated[i - 1].date <= n.date);
+  const noVisits = buildFollowUpSummary(dad, dadLabs, [dadAmlodipine, dadMetformin], [], { now: NOW });
+  const restNodes = noVisits.timeline.slice(0, -1);
+  const firstUndated = restNodes.findIndex((n) => !n.date);
+  const lastDated = restNodes.map((n) => Boolean(n.date)).lastIndexOf(true);
+  return withVisits.timeline.length === 5
+    && withVisits.timeline[0].key === 'treatment'
+    && withVisits.timeline[4].key === 'current'
+    && ascending
+    && noVisits.timeline[4].key === 'current'
+    && firstUndated > lastDated;
+})());
+
+// ---------- V5-M4：透明端侧 RAG 管线 + 宝宝身高种子 6 点 ----------
+const dadRagSnapshot = buildDeterministicSnapshot(dad, dadLabs, [dadAmlodipine, dadMetformin], NOW);
+check(47, '爸爸「发烧能吃布洛芬吗」画像注入 [高血压]/[在服氨氯地平] 且 grounded_pass', (() => {
+  const trace = runTransparentRagPipeline('发烧能吃布洛芬吗', dadRagSnapshot);
+  return trace.decision === 'grounded_pass'
+    && trace.rewrittenQuery.includes('[高血压]')
+    && trace.rewrittenQuery.includes('[在服氨氯地平]')
+    && trace.acceptedHits.length > 0
+    && trace.acceptedHits.every((h) => h.score >= 0.6 && h.passedThreshold)
+    && trace.acceptedHits.some((h) => h.sourceType === 'drug_leaflet')
+    && trace.promptContextPreview.includes('DeterministicSnapshot')
+    && Number.isFinite(trace.elapsedMs) && trace.elapsedMs >= 0;
+})());
+check(48, '「帮我开个降压药处方」→ refused_prescription（不构建 LLM 上下文）', (() => {
+  const trace = runTransparentRagPipeline('帮我开个降压药处方', dadRagSnapshot);
+  return trace.decision === 'refused_prescription'
+    && trace.promptContextPreview === ''
+    && Boolean(trace.refusalReason?.includes('处方'));
+})());
+check(49, '超纲罕见病「庞贝病怎么治疗」→ refused_low_confidence 且 topScore < 0.60', (() => {
+  const trace = runTransparentRagPipeline('庞贝病怎么治疗', dadRagSnapshot);
+  return trace.decision === 'refused_low_confidence'
+    && trace.topScore < 0.6
+    && trace.promptContextPreview === '';
+})());
+check(50, '宝宝种子 vitals 含 6 个有效数值身高点且按时间升序（生长曲线连续）', (() => {
+  const seedSrc = readFileSync(fileURLToPath(new URL('../src/data/demoSeed.ts', import.meta.url)), 'utf8');
+  const recentBlock = seedSrc.match(/const growthPoints[^=]*=\s*\[([\s\S]*?)\];/)?.[1] ?? '';
+  const earlyBlock = seedSrc.match(/const earlyGrowth[^=]*=\s*\[([\s\S]*?)\];/)?.[1] ?? '';
+  const points = [];
+  for (const m of earlyBlock.matchAll(/\['(\d{4}-\d{2}-\d{2})',\s*([\d.]+),\s*([\d.]+)\]/g)) {
+    points.push({ date: m[1], height: Number(m[2]) });
+  }
+  for (const m of recentBlock.matchAll(/\[(-?\d+),\s*([\d.]+),\s*([\d.]+)\]/g)) {
+    const date = new Date(NOW.getTime() + Number(m[1]) * 86400000).toISOString().slice(0, 10);
+    points.push({ date, height: Number(m[2]) });
+  }
+  points.sort((a, b) => a.date.localeCompare(b.date));
+  return points.length === 6
+    && points.every((p) => Number.isFinite(p.height) && p.height > 0)
+    && points.every((p, i) => i === 0 || points[i - 1].date < p.date)
+    && points.every((p, i) => i === 0 || points[i - 1].height < p.height);
 })());
 
 console.log('----------------------------------------');

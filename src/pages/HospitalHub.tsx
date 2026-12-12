@@ -4,16 +4,19 @@ import {
   CheckCircle2,
   HeartPulse,
   ImageDown,
-  LockKeyhole,
   ShieldCheck,
 } from 'lucide-react';
 import { toPng } from 'html-to-image';
 import IceCardOverlay from '../components/IceCardOverlay';
-import PinModal from '../components/PinModal';
-import FollowUpSummaryCard, {
-  SCENE_LABELS,
-} from '../components/FollowUpSummaryCard';
-import { resolveDefaultScene } from '../engine/snapshotBuilder';
+import FollowUpSummaryCard from '../components/FollowUpSummaryCard';
+import FollowUpEditDrawer, {
+  EMPTY_FOLLOW_UP_DRAFT,
+  type FollowUpEditDraft,
+} from '../components/FollowUpEditDrawer';
+import {
+  FOLLOW_UP_APPEAL_OPTIONS,
+  resolveDefaultScene,
+} from '../engine/snapshotBuilder';
 import { db } from '../db/dexieDb';
 import type {
   FeverMedLog,
@@ -30,8 +33,6 @@ import type {
 interface HospitalHubProps {
   members: MemberPouch[];
   initialMemberId?: string;
-  unlockedIds: string[];
-  onUnlock: (memberId: string) => void;
   onMemberChange?: (memberId: string) => void;
 }
 
@@ -51,8 +52,6 @@ const THEME_DOT: Record<MemberPouch['themeColor'], string> = {
   slate: 'bg-slate-400',
 };
 
-const SCENES: FollowUpScene[] = ['general', 'pediatric', 'dermatology'];
-
 function todayIso(): string {
   const now = new Date();
   const month = String(now.getMonth() + 1).padStart(2, '0');
@@ -63,8 +62,6 @@ function todayIso(): string {
 export default function HospitalHub({
   members,
   initialMemberId,
-  unlockedIds,
-  onUnlock,
   onMemberChange,
 }: HospitalHubProps) {
   const [selectedId, setSelectedId] = useState(initialMemberId ?? '');
@@ -77,8 +74,8 @@ export default function HospitalHub({
   const [vaccines, setVaccines] = useState<VaccineRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [dataVersion, setDataVersion] = useState(0);
-  const [scene, setScene] = useState<FollowUpScene>('general');
-  const [pinOpen, setPinOpen] = useState(false);
+  const [draft, setDraft] = useState<FollowUpEditDraft>(EMPTY_FOLLOW_UP_DRAFT);
+  const [editOpen, setEditOpen] = useState(false);
   const [iceOpen, setIceOpen] = useState(false);
 
   const [exporting, setExporting] = useState(false);
@@ -107,24 +104,26 @@ export default function HospitalHub({
     () => members.find((item) => item.id === selectedId) ?? null,
     [members, selectedId],
   );
-  const isLocked = member
-    ? Boolean(member.pinHash) && !unlockedIds.includes(member.id)
-    : false;
 
   useEffect(() => {
     if (selectedId) onMemberChange?.(selectedId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId]);
 
-  // 成员切换：场景自动回到默认（<14 儿科，否则通用/慢病）
+  // V5-M1：单一统一摘要按成员年龄自动适配（<14 儿科天蓝，否则医疗青绿），无手动场景按钮
+  const scene: FollowUpScene = member
+    ? resolveDefaultScene(new Date().getFullYear() - member.birthYear)
+    : 'general';
+
+  // 成员切换：编辑草稿与抽屉状态复位
   useEffect(() => {
-    if (!member) return;
-    setScene(resolveDefaultScene(new Date().getFullYear() - member.birthYear));
-  }, [member?.id, member?.birthYear]);
+    setDraft(EMPTY_FOLLOW_UP_DRAFT);
+    setEditOpen(false);
+  }, [member?.id]);
 
   useEffect(() => {
     const memberId = member?.id;
-    if (!memberId || isLocked) {
+    if (!memberId) {
       setLabs([]);
       setMeds([]);
       setSymptoms([]);
@@ -168,7 +167,7 @@ export default function HospitalHub({
     return () => {
       cancelled = true;
     };
-  }, [member?.id, isLocked, dataVersion]);
+  }, [member?.id, dataVersion]);
 
   useEffect(() => {
     setPngNotice('');
@@ -224,11 +223,9 @@ export default function HospitalHub({
         </p>
       ) : (
         <>
-          <div className="-mx-4 mt-2 overflow-x-auto px-4 pb-1">
-            <div className="flex w-max gap-2">
+          <div className="-mx-4 mt-3 mb-3 overflow-x-auto px-4 no-scrollbar">
+            <div className="flex items-center gap-2 overflow-x-auto py-1.5 px-0.5 no-scrollbar">
               {members.map((item) => {
-                const locked =
-                  Boolean(item.pinHash) && !unlockedIds.includes(item.id);
                 const active = item.id === selectedId;
                 return (
                   <button
@@ -237,7 +234,7 @@ export default function HospitalHub({
                     onClick={() => setSelectedId(item.id)}
                     aria-current={active ? 'true' : undefined}
                     data-member-pill={item.id}
-                    className={`flex h-11 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-xs font-medium ring-1 transition-colors ${
+                    className={`flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 text-xs font-medium ring-1 transition-colors ${
                       active
                         ? 'bg-teal-600 text-white ring-teal-600 shadow-sm'
                         : `${THEME_PILL[item.themeColor]} active:bg-white`
@@ -249,38 +246,13 @@ export default function HospitalHub({
                       }`}
                     />
                     {item.name}
-                    {locked && (
-                      <LockKeyhole
-                        size={12}
-                        className={active ? 'text-white/80' : 'text-slate-500'}
-                      />
-                    )}
                   </button>
                 );
               })}
             </div>
           </div>
 
-          {member && isLocked ? (
-            <section className="mt-4 rounded-2xl bg-white p-6 text-center shadow-sm ring-1 ring-slate-200/70">
-              <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-400">
-                <LockKeyhole size={22} />
-              </span>
-              <p className="mt-3 text-sm font-semibold text-slate-900">
-                「{member.name}」档案已锁定
-              </p>
-              <p className="mt-1 text-[11px] leading-5 text-slate-500">
-                解锁后可查看复诊病情摘要与 ICE 急救卡
-              </p>
-              <button
-                type="button"
-                onClick={() => setPinOpen(true)}
-                className="mt-3 h-11 rounded-xl bg-teal-600 px-4 text-sm font-medium text-white active:bg-teal-700"
-              >
-                输入 PIN 解锁
-              </button>
-            </section>
-          ) : member ? (
+          {member ? (
             <section className="mt-2">
               <div className="flex items-end justify-between gap-2">
                 <div>
@@ -294,30 +266,6 @@ export default function HospitalHub({
                 <span className="rounded-full bg-red-50 px-2 py-1 text-[10px] font-medium text-red-600 ring-1 ring-red-100">
                   就诊前打开
                 </span>
-              </div>
-
-              <div
-                className="mt-2 grid grid-cols-3 gap-1.5"
-                role="tablist"
-                aria-label="复诊场景切换"
-              >
-                {SCENES.map((item) => (
-                  <button
-                    key={item}
-                    type="button"
-                    role="tab"
-                    aria-selected={scene === item}
-                    data-scene-btn={item}
-                    onClick={() => setScene(item)}
-                    className={`flex h-11 items-center justify-center rounded-xl px-1 text-[11px] font-semibold ring-1 transition-colors ${
-                      scene === item
-                        ? 'bg-teal-600 text-white ring-teal-600 shadow-sm'
-                        : 'bg-white text-slate-600 ring-slate-200 active:bg-slate-50'
-                    }`}
-                  >
-                    {SCENE_LABELS[item]}
-                  </button>
-                ))}
               </div>
 
               <div className="mt-2 grid grid-cols-2 gap-2">
@@ -373,7 +321,8 @@ export default function HospitalHub({
                     scene={scene}
                     exporting={exporting}
                     exportRef={summaryRef}
-                    onPhotosChanged={() => setDataVersion((version) => version + 1)}
+                    draft={draft}
+                    onEdit={() => setEditOpen(true)}
                   />
                 </div>
               )}
@@ -382,25 +331,23 @@ export default function HospitalHub({
         </>
       )}
 
-      {member && iceOpen && !isLocked && (
+      {member && editOpen && (
+        <FollowUpEditDrawer
+          member={member}
+          draft={draft}
+          appealOptions={[...FOLLOW_UP_APPEAL_OPTIONS]}
+          photos={photos}
+          onChange={setDraft}
+          onPhotosChanged={() => setDataVersion((version) => version + 1)}
+          onClose={() => setEditOpen(false)}
+        />
+      )}
+
+      {member && iceOpen && (
         <IceCardOverlay
           member={member}
           medications={meds}
           onClose={() => setIceOpen(false)}
-        />
-      )}
-
-      {member && (
-        <PinModal
-          open={pinOpen}
-          memberName={member.name}
-          pinHash={member.pinHash ?? ''}
-          demoHint={Boolean(member.isDemo)}
-          onClose={() => setPinOpen(false)}
-          onSuccess={() => {
-            onUnlock(member.id);
-            setPinOpen(false);
-          }}
         />
       )}
     </main>

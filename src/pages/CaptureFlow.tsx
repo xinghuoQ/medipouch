@@ -267,11 +267,39 @@ function SafetyBanner({ alert }: { alert: SafetyAlert }) {
   );
 }
 
+const VISIT_REASON_CHIPS = [
+  '常规复查/开药',
+  '体检异常随访',
+  '感冒发热/急诊',
+  '外伤/筋骨不适',
+  '暂不记得（仅存购药记录）',
+];
+
+function ReasonChips({ onPick }: { onPick: (value: string) => void }) {
+  return (
+    <div className="mt-1.5 flex flex-wrap gap-1.5">
+      {VISIT_REASON_CHIPS.map((chip) => (
+        <button
+          key={chip}
+          type="button"
+          data-reason-chip={chip}
+          onClick={() => onPick(chip)}
+          className="flex items-center rounded-full bg-slate-50 px-2.5 py-2 text-[11px] font-normal text-slate-600 ring-1 ring-slate-200 active:bg-teal-50 active:text-teal-700"
+        >
+          {chip}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 interface CaptureFlowProps {
   members: MemberPouch[];
   onBack: () => void;
   onSaved: (memberId: string) => void;
   onMemberChange?: (memberId: string) => void;
+  /** 从「📷 拍照识药」进入时直达药盒模式。 */
+  initialDocType?: CaptureDocType;
 }
 
 export default function CaptureFlow({
@@ -279,12 +307,15 @@ export default function CaptureFlow({
   onBack,
   onSaved,
   onMemberChange,
+  initialDocType,
 }: CaptureFlowProps) {
   const [memberId, setMemberId] = useState(members[0]?.id ?? '');
   const [step, setStep] = useState<Step>('start');
   const [rawImage, setRawImage] = useState<string | null>(null);
   const [maskedImage, setMaskedImage] = useState<string | null>(null);
-  const [docType, setDocType] = useState<CaptureDocType>('lab_report');
+  const [docType, setDocType] = useState<CaptureDocType>(
+    initialDocType ?? 'lab_report',
+  );
   const [manual, setManual] = useState(false);
   const [lowConf, setLowConf] = useState<string[]>([]);
   const [confidence, setConfidence] = useState<number | null>(null);
@@ -631,6 +662,14 @@ export default function CaptureFlow({
 
   const hasCritical = drugAlerts.some((alert) => alert.severity === 'critical');
 
+  /** 通用模式提取的就诊：主诉/诊断为空但医嘱含医保购药特征（单价/甲类/乙类）时给出非阻塞提示。 */
+  const showMedicareHint =
+    !manual &&
+    docType === 'visit_note' &&
+    !visitForm.chiefComplaint.trim() &&
+    !visitForm.diagnosis.trim() &&
+    /甲类|乙类|单价/.test(visitForm.doctorAdvice);
+
   /** 医保批量 HITL：仅对勾选且「导入为当前在服」的药实时批量 CDSS（含批内互相冲突）。 */
   const medicareChecks = useMemo(() => {
     if (step !== 'medicare_hitl' || !member) return new Map<string, MedicareDrugCheck>();
@@ -784,24 +823,30 @@ export default function CaptureFlow({
 
   const saveVisit = async () => {
     if (!member) return;
+    const chief = visitForm.chiefComplaint.trim();
+    const diagnosis = visitForm.diagnosis.trim();
+    const advice = visitForm.doctorAdvice.trim();
     if (
       !visitForm.visitDate ||
       !visitForm.hospital.trim() ||
-      (!visitForm.chiefComplaint.trim() && !visitForm.diagnosis.trim())
+      (!chief && !diagnosis && !advice)
     ) {
-      setFormError('请填写就诊日期、医院，以及主诉或诊断');
+      setFormError(
+        '请填写就诊日期与医院，并至少填写主诉、诊断或医嘱/药品中的一项',
+      );
       return;
     }
+    const blankPlaceholder = '未填写（仅记录购药/医嘱）';
     const record: VisitRecord = {
       id: crypto.randomUUID(),
       memberId,
       visitDate: visitForm.visitDate,
       hospital: visitForm.hospital.trim(),
       department: visitForm.department.trim(),
-      chiefComplaint: visitForm.chiefComplaint.trim(),
+      chiefComplaint: chief || blankPlaceholder,
       presentIllness: visitForm.presentIllness.trim() || undefined,
-      diagnosis: visitForm.diagnosis.trim(),
-      doctorAdvice: visitForm.doctorAdvice.trim() || undefined,
+      diagnosis: diagnosis || blankPlaceholder,
+      doctorAdvice: advice || undefined,
       attachments: maskedImage ? [maskedImage] : [],
       linkedLabIds: [],
       linkedMedIds: [],
@@ -992,17 +1037,23 @@ export default function CaptureFlow({
               <span className="text-sm font-bold">
                 {medicareMode
                   ? '上传医保「连续用药管理」截图'
-                  : '拍照 / 上传化验单或体检 PDF'}
+                  : initialDocType === 'drug_box'
+                    ? '拍照 / 上传药盒照片'
+                    : '拍照 / 上传化验单或体检 PDF'}
               </span>
               <span className="text-xs text-teal-600/80">
                 {medicareMode
                   ? '批量提取购药时间轴 · 人工核对后存入'
-                  : '药盒 · 化验单 · 病历 · 体检 PDF，自动识别'}
+                  : initialDocType === 'drug_box'
+                    ? '药盒正面（商品名 + 规格）· 识别后自动核对用药安全'
+                    : '药盒 · 化验单 · 病历 · 体检 PDF，自动识别'}
               </span>
             </button>
             <button
               type="button"
-              onClick={() => (medicareMode ? enterMedicareManual() : enterManual())}
+              onClick={() =>
+                medicareMode ? enterMedicareManual() : enterManual(initialDocType)
+              }
               className="mt-2 flex min-h-11 w-full items-center justify-center gap-1.5 rounded-xl text-sm text-slate-600 active:bg-slate-100"
             >
               <PenLine size={16} />
@@ -1520,6 +1571,14 @@ export default function CaptureFlow({
 
           {docType === 'visit_note' && (
             <section className="space-y-3 rounded-2xl bg-white p-3 shadow-sm ring-1 ring-slate-200/70">
+              {showMedicareHint && (
+                <div
+                  data-medicare-hint
+                  className="rounded-xl bg-sky-50 p-2.5 text-[12px] leading-5 text-sky-800 ring-1 ring-sky-200"
+                >
+                  检测到这像医保购药记录，主诉和诊断可留空直接保存，或切换顶部「医保用药截图」批量导入
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-2">
                 <Field label="就诊日期" low={isLow('visitDate')}>
                   <input
@@ -1550,11 +1609,12 @@ export default function CaptureFlow({
                   }
                 />
               </Field>
-              <Field label="主诉" low={isLow('chiefComplaint')}>
+              <Field label="主诉（选填）" low={isLow('chiefComplaint')}>
                 <textarea
                   rows={2}
                   className={textareaCls(isLow('chiefComplaint'))}
                   value={visitForm.chiefComplaint}
+                  placeholder="选填 · 想不起来可留空"
                   onChange={(e) =>
                     setVisitForm((prev) => ({
                       ...prev,
@@ -1562,12 +1622,18 @@ export default function CaptureFlow({
                     }))
                   }
                 />
+                <ReasonChips
+                  onPick={(value) =>
+                    setVisitForm((prev) => ({ ...prev, chiefComplaint: value }))
+                  }
+                />
               </Field>
-              <Field label="现病史" low={isLow('presentIllness')}>
+              <Field label="现病史（选填）" low={isLow('presentIllness')}>
                 <textarea
                   rows={2}
                   className={textareaCls(isLow('presentIllness'))}
                   value={visitForm.presentIllness}
+                  placeholder="选填 · 想不起来可留空"
                   onChange={(e) =>
                     setVisitForm((prev) => ({
                       ...prev,
@@ -1576,13 +1642,19 @@ export default function CaptureFlow({
                   }
                 />
               </Field>
-              <Field label="诊断" low={isLow('diagnosis')}>
+              <Field label="诊断（选填）" low={isLow('diagnosis')}>
                 <textarea
                   rows={2}
                   className={textareaCls(isLow('diagnosis'))}
                   value={visitForm.diagnosis}
+                  placeholder="选填 · 想不起来可留空"
                   onChange={(e) =>
                     setVisitForm((prev) => ({ ...prev, diagnosis: e.target.value }))
+                  }
+                />
+                <ReasonChips
+                  onPick={(value) =>
+                    setVisitForm((prev) => ({ ...prev, diagnosis: value }))
                   }
                 />
               </Field>
@@ -1774,6 +1846,25 @@ export default function CaptureFlow({
                           <Trash2 size={17} />
                         </button>
                       </div>
+                      {drug.name.trim() && (
+                        <div className="mt-1.5">
+                          {resolveDrugEntry(drug.name.trim()) ? (
+                            <span
+                              data-rule-badge="matched"
+                              className="inline-flex items-center rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-emerald-200"
+                            >
+                              已匹配规则库 · 自动核对冲突
+                            </span>
+                          ) : (
+                            <span
+                              data-rule-badge="archival"
+                              className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500 ring-1 ring-slate-200"
+                            >
+                              中药/库外药品 · 仅归档记录
+                            </span>
+                          )}
+                        </div>
+                      )}
                       <div className="mt-1 grid grid-cols-3 gap-1.5">
                         <input
                           aria-label={`药品 ${di + 1} 规格`}

@@ -5,16 +5,21 @@ import {
   FileJson,
   RefreshCw,
   Send,
+  ShieldAlert,
   Sparkles,
   Square,
+  WifiOff,
   X,
 } from 'lucide-react';
-import { AiError, chatStream } from '../services/aiClient';
+import { chatStream } from '../services/aiClient';
+import { buildSnapshotQuery } from '../engine/ragRetriever';
 import {
-  buildSnapshotQuery,
-  retrieveGuidelines,
-  type ScoredSnippet,
-} from '../engine/ragRetriever';
+  publishRagEvidenceFocus,
+  publishRagTrace,
+  runTransparentRagPipeline,
+  type RagPipelineTrace,
+  type RagTraceHit,
+} from '../engine/ragEngine';
 import type { DeterministicSnapshot } from '../types';
 
 interface AiAssistantDrawerProps {
@@ -31,7 +36,12 @@ interface DrawerMessage {
   role: 'user' | 'assistant';
   text: string;
   streaming?: boolean;
-  snippets?: ScoredSnippet[];
+  /** 端侧管线追踪：发送即生成（0 网络等待），拒答/离线兜底均据此渲染。 */
+  trace?: RagPipelineTrace;
+  /** 云端调用失败（429/无 Key/网络）→ 立即终止 loading，诚实离线兜底。 */
+  offline?: boolean;
+  /** 问答模式命中拒答门：本地拦截，未调用云端。 */
+  refused?: boolean;
   snapshot?: DeterministicSnapshot;
 }
 
@@ -40,13 +50,25 @@ const QUICK_CHIPS: Record<'child' | 'other', string[]> = {
     '宝宝发烧怎么选退烧药？',
     '儿童退热药间隔多久用一次？',
     '孩子发热能用抗生素吗？',
+    '帮我开个降压药处方',
   ],
   other: [
     '在家怎么正确量血压？',
-    '血脂偏高饮食要注意什么？',
+    '发烧能吃布洛芬吗？',
     '老年人为什么要小心重复用药？',
+    '帮我开个降压药处方',
   ],
 };
+
+const CHANNEL_LABELS: Record<RagTraceHit['matchChannel'], string> = {
+  drug_entity: '药名实体',
+  symptom_keyword: '症状关键词',
+  profile_context: '画像关联',
+  semantic_overlap: '语义重叠',
+};
+
+const CITATION_SPLIT_RE = /(\[指南#\d+\]|\[说明书:[^\]]+\])/g;
+const CITATION_FULL_RE = /^(?:\[指南#\d+\]|\[说明书:[^\]]+\])$/;
 
 export default function AiAssistantDrawer({
   snapshot,
@@ -59,7 +81,7 @@ export default function AiAssistantDrawer({
   const [messages, setMessages] = useState<DrawerMessage[]>([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [evidenceHit, setEvidenceHit] = useState<RagTraceHit | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const busyRef = useRef(false);
@@ -102,16 +124,19 @@ export default function AiAssistantDrawer({
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
-    setError('');
     lastRequestRef.current = { mode: nextMode, query };
 
-    const snippets = retrieveGuidelines(
-      nextMode === 'explain' ? buildSnapshotQuery(snapshot) : query,
-      snapshot.member.age,
-    );
+    // ① 先跑端侧透明 RAG 管线（同步、0 网络等待），并推送共享 trace
+    const rawQuery =
+      nextMode === 'explain' ? buildSnapshotQuery(snapshot) : query;
+    const trace = runTransparentRagPipeline(rawQuery, snapshot);
+    publishRagTrace(trace);
+
     const userId = ++idRef.current;
     const assistantId = ++idRef.current;
     bufferRef.current = '';
+    const refused =
+      nextMode === 'qa' && trace.decision !== 'grounded_pass';
     setMessages((prev) => [
       ...prev,
       {
@@ -123,58 +148,83 @@ export default function AiAssistantDrawer({
         id: assistantId,
         role: 'assistant',
         text: '',
-        streaming: true,
-        snippets,
+        streaming: !refused,
+        refused,
+        trace,
         snapshot,
       },
     ]);
 
+    // ② 拒答门：本地拦截，绝不调用 /api/ai-proxy
+    if (refused) {
+      busyRef.current = false;
+      setBusy(false);
+      return;
+    }
+
     const controller = new AbortController();
     abortRef.current = controller;
+    // 12 秒首字看门狗：超时无首字 → 立即终止 loading，转离线循证卡，绝不挂起
+    let timedOut = false;
+    let firstDeltaSeen = false;
+    const firstTokenTimer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 12_000);
     try {
       await chatStream({
         mode: nextMode === 'explain' ? 'snapshot_explain' : 'rag_qa',
         userQuery: query,
         snapshot,
-        ragSnippets: snippets,
+        ragSnippets: trace.acceptedHits.map((hit) => ({
+          id: hit.id,
+          title: hit.title,
+          sourceName: hit.sourceName,
+          content: hit.excerpt,
+          citationTag: hit.citationTag,
+        })),
         signal: controller.signal,
         onDelta: (delta) => {
+          if (!firstDeltaSeen) {
+            firstDeltaSeen = true;
+            clearTimeout(firstTokenTimer);
+          }
           bufferRef.current += delta;
           scheduleFlush(assistantId);
         },
       });
       flushNow(assistantId);
+      // 超时 / 空流 → 离线循证速览；用户停止保留已生成内容与召回依据
       setMessages((prev) =>
-        prev
-          .map((msg) =>
-            msg.id === assistantId ? { ...msg, streaming: false } : msg,
-          )
-          .filter(
-            (msg) =>
-              !(
-                msg.id === assistantId &&
-                msg.text === '' &&
-                controller.signal.aborted
-              ),
-          ),
+        prev.map((msg) =>
+          msg.id === assistantId
+            ? {
+                ...msg,
+                streaming: false,
+                offline: timedOut || bufferRef.current === '',
+              }
+            : msg,
+        ),
       );
-    } catch (err) {
+    } catch {
       flushNow(assistantId);
+      const stoppedByUser = controller.signal.aborted && !timedOut;
+      // ③ 429 / 无 Key / 网络 / 超时 / 空流：立即终止 loading，
+      //    渲染诚实的「离线端侧循证速览」卡（真实 acceptedHits 原文）；
+      //    用户主动停止：保留已生成内容与召回依据（空内容也保留证据卡）
       setMessages((prev) =>
-        prev
-          .map((msg) =>
-            msg.id === assistantId ? { ...msg, streaming: false } : msg,
-          )
-          .filter((msg) => !(msg.id === assistantId && msg.text === '')),
+        prev.map((msg) =>
+          msg.id === assistantId
+            ? {
+                ...msg,
+                streaming: false,
+                offline: !stoppedByUser || bufferRef.current === '',
+              }
+            : msg,
+        ),
       );
-      if (!controller.signal.aborted) {
-        setError(
-          err instanceof AiError
-            ? err.message
-            : 'AI 服务暂时不可用，请稍后重试',
-        );
-      }
     } finally {
+      clearTimeout(firstTokenTimer);
       busyRef.current = false;
       setBusy(false);
       abortRef.current = null;
@@ -203,14 +253,13 @@ export default function AiAssistantDrawer({
   useEffect(() => {
     const list = listRef.current;
     if (list) list.scrollTop = list.scrollHeight;
-  }, [messages, error]);
+  }, [messages]);
 
   const switchMode = (next: DrawerMode) => {
     if (next === mode) return;
     abortRef.current?.abort();
     setMode(next);
     setMessages([]);
-    setError('');
     setInput('');
   };
 
@@ -221,6 +270,149 @@ export default function AiAssistantDrawer({
     void startStream('qa', trimmed);
   };
 
+  const retryLast = () => {
+    const last = lastRequestRef.current;
+    if (last) void startStream(last.mode, last.query);
+  };
+
+  /** 端侧管线追踪卡：发送即渲染，耗时为 performance.now() 实测。 */
+  const renderTraceCard = (trace: RagPipelineTrace) => (
+    <div
+      data-rag-trace
+      className="mb-2 rounded-xl bg-teal-50/70 px-2.5 py-2 text-[11px] leading-4 text-teal-800 ring-1 ring-teal-100"
+    >
+      <p className="font-semibold">
+        ⚡ 端侧 RAG 管线 {trace.elapsedMs.toFixed(1)}ms · 0 数据出域
+      </p>
+      <p className="mt-0.5 break-all text-teal-700">
+        检索词：{trace.rewrittenQuery}
+      </p>
+      <p className="mt-0.5 text-teal-600">
+        最高分 {trace.topScore.toFixed(2)} / 阈值 {trace.threshold.toFixed(2)} ·
+        采纳 {trace.acceptedHits.length} 条 · 过滤 {trace.filteredHits.length} 条
+      </p>
+    </div>
+  );
+
+  /** 安全拒答卡：处方红线 / 低置信拦截，未调用云端。 */
+  const renderRefusalCard = (trace: RagPipelineTrace) => (
+    <div
+      data-refusal-card
+      role="alert"
+      className="rounded-xl bg-red-50 p-3 ring-1 ring-red-200"
+    >
+      <p className="flex items-center gap-1.5 text-sm font-semibold text-red-700">
+        <ShieldAlert size={15} className="shrink-0" />
+        {trace.decision === 'refused_prescription'
+          ? '命中处方安全红线 · 已本地拦截'
+          : '低于准入阈值 · 已本地拦截'}
+      </p>
+      <p className="mt-1 text-xs leading-5 text-red-600">{trace.refusalReason}</p>
+      <p className="mt-1.5 text-[10px] text-red-400">
+        未调用云端大模型 · 0 数据出域 · 端侧耗时 {trace.elapsedMs.toFixed(1)}ms
+      </p>
+      {trace.filteredHits.length > 0 && (
+        <details className="group mt-2">
+          <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1 text-[11px] text-red-400 [&::-webkit-details-marker]:hidden">
+            <ChevronDown size={12} className="transition-transform group-open:rotate-180" />
+            已过滤低相关片段（{trace.filteredHits.length} 条）
+          </summary>
+          <div className="space-y-1 pb-1">
+            {trace.filteredHits.slice(0, 4).map((hit) => (
+              <p key={hit.id} className="text-[10px] leading-4 text-slate-400">
+                {hit.citationTag} {hit.title} · 匹配分 {hit.score.toFixed(2)}
+              </p>
+            ))}
+          </div>
+        </details>
+      )}
+    </div>
+  );
+
+  /** V5-M3 双向引用联动：桌面 → 右栏证据卡滚动高亮；移动 → 本地证据弹层。 */
+  const handleCitationClick = (hit: RagTraceHit) => {
+    if (window.matchMedia('(min-width: 1024px)').matches) {
+      publishRagEvidenceFocus(hit.id);
+    } else {
+      setEvidenceHit(hit);
+    }
+  };
+
+  const renderHitBadge = (hit: RagTraceHit) => (
+    <button
+      type="button"
+      data-citation-badge
+      onClick={() => handleCitationClick(hit)}
+      className="rounded-md bg-teal-100 px-1.5 py-0.5 text-[11px] font-medium text-teal-700 active:bg-teal-200"
+    >
+      {hit.citationTag}
+    </button>
+  );
+
+  /** 诚实离线兜底卡：真实 acceptedHits 白名单原文 + 可点击引用徽章。 */
+  const renderOfflineCard = (msg: DrawerMessage) => (
+    <div
+      data-offline-card
+      className="rounded-xl bg-amber-50 p-3 ring-1 ring-amber-200"
+    >
+      <p className="flex items-start gap-1.5 text-sm font-semibold leading-5 text-amber-800">
+        <WifiOff size={15} className="mt-0.5 shrink-0" />
+        离线端侧循证速览（基于命中白名单原文，未调用云端大模型）
+      </p>
+      <div className="mt-2 space-y-2">
+        {msg.trace && msg.trace.acceptedHits.length > 0 ? (
+          msg.trace.acceptedHits.map((hit) => (
+            <article key={hit.id} className="rounded-lg bg-white p-2.5 ring-1 ring-amber-100">
+              <p className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-slate-800">
+                {renderHitBadge(hit)}
+                {hit.title}
+              </p>
+              <p className="mt-0.5 text-[10px] text-slate-400">
+                {hit.sourceName} · {CHANNEL_LABELS[hit.matchChannel]} · 匹配分{' '}
+                {hit.score.toFixed(2)}
+              </p>
+              <p className="mt-1 text-xs leading-5 text-slate-600">{hit.excerpt}</p>
+            </article>
+          ))
+        ) : (
+          <p className="text-xs leading-5 text-amber-700">
+            本次未匹配到达到准入阈值的白名单片段，暂无可展示的循证原文。
+          </p>
+        )}
+      </div>
+      <p className="mt-2 text-[10px] leading-4 text-amber-600">
+        当前为端侧白名单原文速览，未调用云端模型；配置 API Key 可解锁实时生成
+      </p>
+      <button
+        type="button"
+        onClick={retryLast}
+        disabled={busy}
+        className="mt-2 flex h-11 items-center gap-1.5 rounded-xl bg-white px-4 text-sm font-medium text-amber-700 ring-1 ring-amber-200 active:bg-amber-100 disabled:opacity-50"
+      >
+        <RefreshCw size={15} />
+        重试云端生成
+      </button>
+    </div>
+  );
+
+  /** 正文中的 [指南#id] / [说明书:药名] 渲染为可点击引用徽章。 */
+  const renderRichText = (text: string, trace?: RagPipelineTrace) =>
+    text.split(CITATION_SPLIT_RE).map((part, index) => {
+      if (!CITATION_FULL_RE.test(part)) return <span key={index}>{part}</span>;
+      const hit = trace?.acceptedHits.find((h) => h.citationTag === part);
+      return (
+        <button
+          key={index}
+          type="button"
+          data-citation-badge
+          onClick={() => hit && handleCitationClick(hit)}
+          className="mx-0.5 inline-flex rounded-md bg-teal-50 px-1 py-0.5 align-baseline text-[11px] font-medium text-teal-700 ring-1 ring-teal-100 active:bg-teal-100"
+        >
+          {part}
+        </button>
+      );
+    });
+
   const renderProvenance = (msg: DrawerMessage) => (
     <div className="mt-2 space-y-1.5 border-t border-slate-100 pt-2">
       <details className="group rounded-xl bg-slate-50 ring-1 ring-slate-200/70">
@@ -230,21 +422,28 @@ export default function AiAssistantDrawer({
           <ChevronDown size={14} className="shrink-0 transition-transform group-open:rotate-180" />
         </summary>
         <div className="space-y-2 px-3 pb-3">
-          {msg.snippets && msg.snippets.length > 0 ? (
-            msg.snippets.map((snippet) => (
-              <article key={snippet.id} className="rounded-lg bg-white p-2.5 ring-1 ring-slate-200/60">
-                <p className="text-[10px] text-teal-700">{snippet.sourceName}</p>
-                <p className="mt-0.5 text-xs font-semibold text-slate-800">
-                  {snippet.title}
-                  <span className="ml-1.5 rounded-full bg-teal-50 px-1.5 py-0.5 text-[10px] font-normal text-teal-600">
-                    匹配分 {snippet.score.toFixed(4)}
+          {msg.trace && msg.trace.acceptedHits.length > 0 ? (
+            msg.trace.acceptedHits.map((hit) => (
+              <article key={hit.id} className="rounded-lg bg-white p-2.5 ring-1 ring-slate-200/60">
+                <p className="text-[10px] text-teal-700">{hit.sourceName}</p>
+                <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs font-semibold text-slate-800">
+                  {renderHitBadge(hit)}
+                  {hit.title}
+                  <span className="rounded-full bg-teal-50 px-1.5 py-0.5 text-[10px] font-normal text-teal-600">
+                    匹配分 {hit.score.toFixed(2)}
                   </span>
                 </p>
-                <p className="mt-1 text-xs leading-5 text-slate-600">{snippet.content}</p>
+                <p className="mt-1 text-xs leading-5 text-slate-600">{hit.excerpt}</p>
               </article>
             ))
           ) : (
             <p className="text-xs text-slate-400">本次未匹配到白名单指南片段</p>
+          )}
+          {msg.trace && msg.trace.filteredHits.length > 0 && (
+            <p className="text-[10px] text-slate-400">
+              已过滤低相关片段 {msg.trace.filteredHits.length} 条（匹配分 &lt;{' '}
+              {msg.trace.threshold.toFixed(2)}）
+            </p>
           )}
         </div>
       </details>
@@ -261,8 +460,55 @@ export default function AiAssistantDrawer({
     </div>
   );
 
+  const renderAssistantBody = (msg: DrawerMessage) => {
+    const trace = msg.trace;
+    if (msg.refused && trace) return renderRefusalCard(trace);
+    if (msg.offline && !msg.text) return renderOfflineCard(msg);
+    return (
+      <>
+        <p className={`whitespace-pre-wrap text-slate-800 ${bodyText}`}>
+          {renderRichText(msg.text, trace)}
+          {msg.streaming && <span className="ml-0.5 animate-pulse text-teal-600">▍</span>}
+        </p>
+        {msg.offline && msg.text && (
+          <p className="mt-1.5 text-[10px] leading-4 text-amber-600">
+            云端连接中断，以上为已生成的部分内容；未完成的回答可点击重试。
+          </p>
+        )}
+        {!msg.streaming &&
+          !msg.offline &&
+          !msg.refused &&
+          trace?.decision === 'grounded_pass' &&
+          trace.acceptedHits.length > 0 && (
+            <p
+              data-evidence-footer
+              className="mt-1.5 rounded-lg bg-teal-50/70 px-2 py-1 text-[10px] text-teal-700 ring-1 ring-teal-100"
+            >
+              依据{' '}
+              {trace.acceptedHits.filter((h) => h.sourceType === 'guideline').length}{' '}
+              条白名单指南 ·{' '}
+              {trace.acceptedHits.filter((h) => h.sourceType === 'drug_leaflet').length}{' '}
+              份药品说明书生成
+            </p>
+          )}
+        {!msg.streaming && !msg.offline && renderProvenance(msg)}
+        {!msg.streaming && msg.offline && (
+          <button
+            type="button"
+            onClick={retryLast}
+            disabled={busy}
+            className="mt-2 flex h-11 items-center gap-1.5 rounded-xl bg-amber-50 px-4 text-sm font-medium text-amber-700 ring-1 ring-amber-200 active:bg-amber-100 disabled:opacity-50"
+          >
+            <RefreshCw size={15} />
+            重试云端生成
+          </button>
+        )}
+      </>
+    );
+  };
+
   return (
-    <div className="fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label="AI 健康助手">
+    <div className="fixed inset-0 z-50 lg:absolute" role="dialog" aria-modal="true" aria-label="AI 健康助手">
       <button
         type="button"
         aria-label="关闭 AI 助手"
@@ -342,30 +588,10 @@ export default function AiAssistantDrawer({
               </div>
             ) : (
               <article key={msg.id} className="rounded-2xl rounded-bl-md bg-white p-3.5 shadow-sm ring-1 ring-slate-200/70">
-                <p className={`whitespace-pre-wrap text-slate-800 ${bodyText}`}>
-                  {msg.text}
-                  {msg.streaming && <span className="ml-0.5 animate-pulse text-teal-600">▍</span>}
-                </p>
-                {!msg.streaming && renderProvenance(msg)}
+                {msg.trace && renderTraceCard(msg.trace)}
+                {renderAssistantBody(msg)}
               </article>
             ),
-          )}
-
-          {error && (
-            <div role="alert" className="rounded-2xl bg-red-50 p-3.5 ring-1 ring-red-200">
-              <p className={`font-medium text-red-700 ${bodyText}`}>{error}</p>
-              <button
-                type="button"
-                onClick={() => {
-                  const last = lastRequestRef.current;
-                  if (last) void startStream(last.mode, last.query);
-                }}
-                className="mt-2 flex h-11 items-center gap-1.5 rounded-xl bg-white px-4 text-sm font-medium text-red-600 ring-1 ring-red-200 active:bg-red-100"
-              >
-                <RefreshCw size={15} />
-                重试
-              </button>
-            </div>
           )}
         </div>
 
@@ -382,7 +608,11 @@ export default function AiAssistantDrawer({
                     type="button"
                     disabled={busy}
                     onClick={() => sendQuery(chip)}
-                    className="h-11 shrink-0 rounded-full bg-teal-50 px-3 text-xs text-teal-700 ring-1 ring-teal-100 active:bg-teal-100 disabled:opacity-50"
+                    className={`h-11 shrink-0 rounded-full px-3 text-xs ring-1 ${
+                      chip === '帮我开个降压药处方'
+                        ? 'bg-red-50 text-red-600 ring-red-100 active:bg-red-100'
+                        : 'bg-teal-50 text-teal-700 ring-teal-100 active:bg-teal-100'
+                    } disabled:opacity-50`}
                   >
                     {chip}
                   </button>
@@ -442,6 +672,42 @@ export default function AiAssistantDrawer({
             </button>
           )}
         </footer>
+
+        {evidenceHit && (
+          <div className="absolute inset-0 z-10 flex items-end" data-evidence-popover>
+            <button
+              type="button"
+              aria-label="关闭证据原文"
+              onClick={() => setEvidenceHit(null)}
+              className="absolute inset-0 bg-slate-900/30"
+            />
+            <div className="relative mx-auto max-h-[60dvh] w-full overflow-y-auto rounded-t-2xl bg-white p-4 shadow-2xl">
+              <div className="flex items-start gap-2">
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-semibold text-teal-700">
+                    {evidenceHit.citationTag} {evidenceHit.title}
+                  </p>
+                  <p className="mt-0.5 text-[10px] text-slate-400">
+                    {evidenceHit.sourceName} · {CHANNEL_LABELS[evidenceHit.matchChannel]} ·
+                    匹配分 {evidenceHit.score.toFixed(2)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEvidenceHit(null)}
+                  aria-label="关闭"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-500 active:bg-slate-100"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <p className="mt-2 text-sm leading-6 text-slate-700">{evidenceHit.excerpt}</p>
+              <p className="mt-2 text-[10px] text-slate-400">
+                以上为端侧白名单原文，未经云端模型改写
+              </p>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -13,10 +13,6 @@ import type {
 
 const SEED_VERSION = 'v4.0';
 
-/** SHA-256("1234") —— 演示用 PIN 哈希 */
-export const DEMO_PIN_HASH =
-  '03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4';
-
 const demoMembers: MemberPouch[] = [
   {
     id: 'm_grandma',
@@ -92,7 +88,6 @@ const demoMembers: MemberPouch[] = [
     allergies: [],
     chronicConditions: [],
     emergencyContact: { name: '爸爸', phone: '13800000002' },
-    pinHash: DEMO_PIN_HASH,
     isDemo: true,
     surgeries: [],
     transfusions: [],
@@ -1306,6 +1301,11 @@ export async function seedDemoData(): Promise<void> {
       if (baby?.isDemo && baby.themeColor === 'yellow') {
         await db.members.update('m_baby', { themeColor: 'sky' });
       }
+
+      // V4.5：PIN 锁已全面移除，清除存量记录遗留的 pinHash（幂等）
+      await db.members.toCollection().modify((member) => {
+        delete (member as MemberPouch & { pinHash?: string }).pinHash;
+      });
 
       await enrichV3Data();
       await enrichV4Data();

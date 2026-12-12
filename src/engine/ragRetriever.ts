@@ -10,6 +10,8 @@ export interface GuidelineSnippet {
   title: string;
   sourceName: string;
   targetGroups: string[];
+  /** 儿童专属指南标记：age >= 14 的成人/长辈严格排除。 */
+  population?: string;
   keywords: string[];
   content: string;
 }
@@ -119,7 +121,8 @@ export function retrieveGuidelines(
   const group = ageGroupOf(age);
   const pool = snippets.filter(
     (snippet) =>
-      snippet.targetGroups.includes(group) || snippet.targetGroups.includes('all'),
+      (snippet.targetGroups.includes(group) || snippet.targetGroups.includes('all')) &&
+      !(age >= 14 && snippet.population === 'pediatric'),
   );
   if (pool.length === 0 || !query.trim()) return [];
 

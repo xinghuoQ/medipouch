@@ -8,12 +8,13 @@ import CaptureFlow from './pages/CaptureFlow';
 import HospitalHub from './pages/HospitalHub';
 import { db } from './db/dexieDb';
 import { seedDemoData } from './data/demoSeed';
+import type { CaptureDocType } from './services/aiClient';
 import type { MemberPouch } from './types';
 
 type View =
   | { name: 'shelf' }
   | { name: 'detail'; memberId: string }
-  | { name: 'capture' }
+  | { name: 'capture'; docType?: CaptureDocType }
   | { name: 'hospital'; memberId?: string };
 
 const DEMO_ORDER = ['m_dad', 'm_mom', 'm_baby', 'm_me'];
@@ -54,7 +55,6 @@ function PlaceholderView({
 export default function App() {
   const [members, setMembers] = useState<MemberPouch[]>([]);
   const [ready, setReady] = useState(false);
-  const [unlockedIds, setUnlockedIds] = useState<string[]>([]);
   const [view, setView] = useState<View>({ name: 'shelf' });
   const [focusMemberId, setFocusMemberId] = useState('m_dad');
 
@@ -84,12 +84,6 @@ export default function App() {
     };
   }, [loadMembers]);
 
-  const unlockMember = useCallback((memberId: string) => {
-    setUnlockedIds((prev) =>
-      prev.includes(memberId) ? prev : [...prev, memberId],
-    );
-  }, []);
-
   const showNav =
     view.name === 'shelf' ||
     view.name === 'capture' ||
@@ -114,9 +108,6 @@ export default function App() {
 
   const focusMember =
     members.find((member) => member.id === focusMemberId) ?? null;
-  const focusLocked = focusMember
-    ? Boolean(focusMember.pinHash) && !unlockedIds.includes(focusMember.id)
-    : false;
 
   return (
     <div className="lg:flex lg:min-h-dvh lg:items-start lg:justify-center lg:gap-8 lg:bg-slate-100/80 lg:px-6 lg:py-6">
@@ -126,13 +117,12 @@ export default function App() {
         <ShelfHome
           members={members}
           ready={ready}
-          unlockedIds={unlockedIds}
-          onUnlock={unlockMember}
           onOpenPouch={(memberId) => {
             setFocusMemberId(memberId);
             setView({ name: 'detail', memberId });
           }}
           onMembersChanged={loadMembers}
+          onOpenCapture={(docType) => setView({ name: 'capture', docType })}
         />
       )}
 
@@ -145,6 +135,7 @@ export default function App() {
               setFocusMemberId(activeMember.id);
               setView({ name: 'hospital', memberId: activeMember.id });
             }}
+            onOpenCapture={(docType) => setView({ name: 'capture', docType })}
           />
         ) : (
           <PlaceholderView
@@ -157,6 +148,7 @@ export default function App() {
       {view.name === 'capture' && (
         <CaptureFlow
           members={members}
+          initialDocType={view.docType}
           onBack={() => setView({ name: 'shelf' })}
           onSaved={(memberId) => {
             setFocusMemberId(memberId);
@@ -170,8 +162,6 @@ export default function App() {
         <HospitalHub
           members={members}
           initialMemberId={view.memberId}
-          unlockedIds={unlockedIds}
-          onUnlock={unlockMember}
           onMemberChange={setFocusMemberId}
         />
       )}
@@ -180,7 +170,7 @@ export default function App() {
       {showNav && <BottomNav active={navTab} onNavigate={handleNavigate} />}
       </div>
 
-      <EnginePerspective member={focusMember} locked={focusLocked} />
+      <EnginePerspective member={focusMember} />
     </div>
   );
 }

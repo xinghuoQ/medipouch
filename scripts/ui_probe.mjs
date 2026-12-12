@@ -10,6 +10,8 @@
  *  - >=1024px engine perspective panel visibility and member linkage
  *  - consoleErrors / pageErrors === 0, scrollWidth <= innerWidth, first pouch card top <= 220
  *  - PWA manifest + service worker + precache presence (offline reload as an extra check)
+ *  - V5: unified FollowUpSummary + EditDrawer, guideline member RAG banner,
+ *    prescription refusal chip + right-pane intercept, honest offline fallback, citation focus sync
  *  - Screenshots saved to artifacts/probe/
  */
 import { spawn } from 'node:child_process';
@@ -164,10 +166,10 @@ async function main() {
       .filter({ hasText: '奶奶' })
       .innerText();
     check(
-      'V4 奶奶 78 岁袋含长辈守护徽章与禁忌计数',
+      'V4.5 奶奶 78 岁袋含长辈守护徽章与核心禁忌计数',
       grandmaCardText.includes('78 岁') &&
         grandmaCardText.includes('长辈守护') &&
-        /⚠️ \d+项禁忌/.test(grandmaCardText),
+        /⚠️ \d+项核心禁忌/.test(grandmaCardText),
       grandmaCardText.replace(/\s+/g, ' ').slice(0, 80),
     );
     const babyCardText = await page
@@ -198,6 +200,10 @@ async function main() {
         drawerText.includes('数据管理') &&
         drawerText.includes('恢复默认示例家庭数据') &&
         drawerText.includes('清空全部数据'),
+    );
+    check(
+      'V4.5 首屏与设置抽屉零 PIN 残留',
+      !/PIN|密码锁|解锁/.test(shelfText) && !/PIN|密码锁|解锁/.test(drawerText),
     );
     await page.screenshot({ path: path.join(ARTIFACTS, '08_settings_drawer_390.png') });
     await page.locator('[data-settings-close]').click();
@@ -319,6 +325,10 @@ async function main() {
       'V3 爸爸禁忌卡含立普妥忌西柚/络活喜防头晕',
       medsText.includes('立普妥') && medsText.includes('西柚') && medsText.includes('络活喜'),
     );
+    check(
+      'V4.5 长辈禁忌卡 🔴 高危红线 / 🟡 日常注意 两档分组',
+      medsText.includes('🔴 高危红线') && medsText.includes('🟡 日常注意'),
+    );
     await assertNoOverflow(page, 'PouchDetail 在吃药 390');
     await page.screenshot({ path: path.join(ARTIFACTS, '09_dad_dietary_390.png') });
     await page.getByRole('button', { name: '看病时间轴', exact: true }).click();
@@ -347,6 +357,23 @@ async function main() {
     );
     await assertNoOverflow(page, 'PouchDetail 宝宝 390');
     await page.screenshot({ path: path.join(ARTIFACTS, '10_baby_pediatric_390.png') });
+
+    // V5-M1：宝宝身高生长曲线 6 点端到端连续（单一路径、无断线）
+    await page.getByRole('button', { name: '体检与指标', exact: true }).click();
+    await page.getByText('📈 生长曲线').waitFor({ state: 'visible' });
+    await page.locator('.recharts-line-curve').first().waitFor({ state: 'visible' });
+    const growthInfo = await page.evaluate(() => {
+      const curve = document.querySelector('.recharts-line-curve');
+      const d = curve?.getAttribute('d') ?? '';
+      const dots = document.querySelectorAll('.recharts-line-dots circle').length;
+      return { segments: (d.match(/M/g) ?? []).length, dots };
+    });
+    check(
+      'V5 宝宝身高曲线 6 点连续无断线',
+      growthInfo.segments === 1 && growthInfo.dots === 6,
+      `segments=${growthInfo.segments} dots=${growthInfo.dots}`,
+    );
+    await page.screenshot({ path: path.join(ARTIFACTS, '15_baby_growth_390.png') });
     await page.getByRole('button', { name: '返回档案架' }).first().click();
     await waitForShelf(page);
 
@@ -380,6 +407,25 @@ async function main() {
     );
     await assertNoOverflow(page, '查药抽屉 390');
     await page.screenshot({ path: path.join(ARTIFACTS, '11_knowledge_check_390.png') });
+
+    // V5-M3/M4：医学指南库成员 pill → 端侧 RAG 重排横幅 + 成员相关徽章
+    await page.getByRole('button', { name: '返回药品列表' }).click();
+    await page.locator('[data-knowledge-modal]').getByRole('button', { name: '医学指南库', exact: true }).click();
+    await page.locator('[data-knowledge-modal]').getByRole('button', { name: '爸爸', exact: true }).click();
+    await page.locator('[data-rag-member-banner]').waitFor({ state: 'visible', timeout: 5000 });
+    const ragBannerText = await page.locator('[data-rag-member-banner]').innerText();
+    check(
+      'V5 指南库成员 pill 触发端侧 RAG 重排横幅',
+      ragBannerText.includes('端侧 RAG 已按') &&
+        ragBannerText.includes('爸爸') &&
+        ragBannerText.includes('本地召回') &&
+        /[\d.]+ms/.test(ragBannerText),
+      ragBannerText.replace(/\s+/g, ' ').slice(0, 90),
+    );
+    const guideBadgeCount = await page.locator('[data-guide-member-badge]').count();
+    check('V5 指南列表显示成员相关徽章', guideBadgeCount >= 1, `badges=${guideBadgeCount}`);
+    await assertNoOverflow(page, '指南库 390');
+    await page.screenshot({ path: path.join(ARTIFACTS, '18_guideline_rag_390.png') });
     await page.locator('[data-knowledge-modal]').getByRole('button', { name: '关闭', exact: true }).click();
     await page.locator('[data-knowledge-modal]').waitFor({ state: 'detached' });
 
@@ -428,8 +474,60 @@ async function main() {
     await assertNoOverflow(page, 'CaptureFlow CDSS HITL 390');
     await page.screenshot({ path: path.join(ARTIFACTS, '04_cdss_duplicate_alert_390.png') });
 
+    // V4.5-M2: 门诊病历主诉/诊断留空 + 仅医嘱仍可保存（非阻塞 HITL）
+    await page.getByRole('button', { name: '门诊病历', exact: true }).click();
+    await page.getByLabel('医院', { exact: true }).fill('市第一人民医院');
+    await page.getByLabel('医嘱', { exact: true }).fill('继续当前用药方案，三个月后复查血脂');
+    await page.getByRole('button', { name: '核对无误，存入档案袋' }).click();
+    await page.getByText('看病时间轴', { exact: true }).waitFor({ state: 'visible', timeout: 15000 });
+    const blankVisitSaved = await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          const req = indexedDB.open('medipouch');
+          req.onsuccess = () => {
+            const idb = req.result;
+            const getAll = idb
+              .transaction('visits', 'readonly')
+              .objectStore('visits')
+              .getAll();
+            getAll.onsuccess = () => {
+              const hit = getAll.result.some(
+                (v) =>
+                  v.chiefComplaint === '未填写（仅记录购药/医嘱）' &&
+                  v.diagnosis === '未填写（仅记录购药/医嘱）' &&
+                  v.doctorAdvice === '继续当前用药方案，三个月后复查血脂',
+              );
+              idb.close();
+              resolve(hit);
+            };
+            getAll.onerror = () => {
+              idb.close();
+              resolve(false);
+            };
+          };
+          req.onerror = () => resolve(false);
+        }),
+    );
+    check('V4.5 主诉/诊断留空仅医嘱可保存（占位文案落库）', blankVisitSaved);
+    await page.getByRole('button', { name: '返回档案架' }).first().click();
+    await waitForShelf(page);
+
     // ---------- 5. HospitalHub Patient Summary (390x844) ----------
     await gotoHospitalSummary(page);
+    const pillMetrics = await page.locator('[data-member-pill]').evaluateAll(
+      (els) =>
+        els.map((el) => {
+          const rect = el.getBoundingClientRect();
+          return { height: rect.height, top: Math.round(rect.top) };
+        }),
+    );
+    check(
+      'V4.5 成员条 5 枚 pill 均 ≥44px 且单行对齐',
+      pillMetrics.length === 5 &&
+        pillMetrics.every((p) => p.height >= 44) &&
+        new Set(pillMetrics.map((p) => p.top)).size === 1,
+      `pills=${pillMetrics.length}`,
+    );
     const summaryText = await page.locator('body').innerText();
     check(
       '复诊一页纸含成员、过敏/慢病与在服用药区块',
@@ -464,10 +562,57 @@ async function main() {
         !moduleNos.includes('06'),
       `modules=${moduleNos.join(',')}`,
     );
-    await page.locator('[data-photo-toggle]').click();
+    // V5-M1：默认纯阅读视图（0 input），无手动场景按钮，趋势横幅去重
+    const readInputCount = await page
+      .locator('[data-summary-card] input')
+      .count();
+    check('V4.5 默认医生阅读视图 0 内嵌输入框', readInputCount === 0, `inputs=${readInputCount}`);
+    check(
+      'V5 统一摘要无 3 个手动场景按钮',
+      (await page.locator('[data-scene-btn]').count()) === 0,
+    );
+    check(
+      'V5 模块02 趋势横幅去重（爸爸有趋势时绿色速览框移除）',
+      (await page.locator('[data-summary-card] [data-scene-headline]').count()) === 0,
+    );
+
+    // V5-M1：编辑抽屉整合主诉/诉求/照片/身体图
+    await page.locator('[data-edit-toggle]').click();
+    await page.locator('[data-edit-drawer]').waitFor({ state: 'visible' });
+    const editDrawerText = await page.locator('[data-edit-drawer]').innerText();
+    check(
+      'V5 编辑抽屉整合主诉/诉求/三阶段照片/皮肤标注',
+      editDrawerText.includes('当前主诉') &&
+        editDrawerText.includes('本次复诊诉求') &&
+        editDrawerText.includes('三阶段病情照片') &&
+        editDrawerText.includes('皮肤患处标注'),
+    );
+    await page.locator('[data-chief-edit]').fill('近两周晨起头晕，血压波动');
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    );
+    await page
+      .locator('[data-edit-drawer] input[type=file]')
+      .setInputFiles({ name: 'stage.png', mimeType: 'image/png', buffer: tinyPng });
     await page.locator('[data-followup-module="06"]').waitFor({ state: 'visible' });
+    await page.locator('[data-derm-toggle]').click();
+    await page.locator('[data-edit-drawer] [data-derm-body-map]').waitFor({ state: 'visible' });
+    const dermRegions = await page.locator('[data-edit-drawer] [data-derm-region]').count();
+    check('V5 编辑抽屉身体图区域可选', dermRegions >= 4, `regions=${dermRegions}`);
+    await page.locator('[data-edit-drawer] [data-derm-region="躯干"]').click();
+    await page.screenshot({ path: path.join(ARTIFACTS, '14_edit_drawer_390.png') });
+    await page.locator('[data-save-edit]').click();
+    await page.locator('[data-edit-drawer]').waitFor({ state: 'detached' });
     const fullModuleCount = await page.locator('[data-followup-module]').count();
-    check('V4 展开照片面板后 8 模块齐全', fullModuleCount === 8, `modules=${fullModuleCount}`);
+    check('V5 保存返回预览后 8 模块齐全（照片已落库）', fullModuleCount === 8, `modules=${fullModuleCount}`);
+    await page.locator('[data-summary-card] [data-derm-body-map]').waitFor({ state: 'visible' });
+    check('V5 主卡按已选部位渲染只读身体图', true);
+    const editedCardText = await page.locator('[data-summary-card]').innerText();
+    check(
+      'V5 主诉编辑即时刷新阅读视图',
+      editedCardText.includes('近两周晨起头晕，血压波动'),
+    );
     await assertNoOverflow(page, 'HospitalHub 390');
     await page.screenshot({ path: path.join(ARTIFACTS, '05_hospital_summary_390.png') });
 
@@ -488,28 +633,35 @@ async function main() {
       `bytes=${pngBytes} size=${pngWidth}x${pngHeight}`,
     );
 
-    // V4: 三场景切换（通用/慢病 → 儿科 → 皮肤科 → 切回通用）
-    await page.locator('[data-scene-btn="pediatric"]').click();
+    // V5-M1：成员切换自动适配（爸爸通用青绿 → 宝宝儿科天蓝 → 切回爸爸）
+    await page.locator('[data-member-pill="m_baby"]').click();
     await page.getByText('退烧药安全锁（24h）', { exact: true }).waitFor({ state: 'visible' });
     const pediatricText = await page.locator('body').innerText();
     check(
-      'V4 儿科复诊场景：退烧安全锁 + 疫苗计划 + 红旗提醒',
-      (await page.locator('[data-scene-btn="pediatric"]').getAttribute('aria-selected')) === 'true' &&
-        pediatricText.includes('疫苗计划') && pediatricText.includes('红旗提醒'),
+      'V5 宝宝自动适配儿科摘要：退烧安全锁 + 疫苗计划 + 红旗提醒',
+      pediatricText.includes('疫苗计划') && pediatricText.includes('红旗提醒'),
     );
+    const pediatricBannerBg = await page
+      .locator('[data-summary-banner]')
+      .evaluate((el) => getComputedStyle(el).backgroundColor);
+    check('V5 儿科天蓝头部横幅', pediatricBannerBg === 'rgb(2, 132, 199)', pediatricBannerBg);
+    const pediatricHeadline = await page.locator('[data-scene-headline]').innerText();
+    check('V5 儿科首屏速览带保留', pediatricHeadline.length > 0);
     await assertNoOverflow(page, 'HospitalHub 儿科 390');
     await page.screenshot({ path: path.join(ARTIFACTS, '13_summary_pediatric_390.png') });
-    await page.locator('[data-scene-btn="dermatology"]').click();
-    await page.locator('[data-derm-body-map]').waitFor({ state: 'visible' });
-    const dermRegions = await page.locator('[data-derm-region]').count();
-    check('V4 皮肤科复诊场景：身体图区域可选', dermRegions >= 4, `regions=${dermRegions}`);
-    await assertNoOverflow(page, 'HospitalHub 皮肤科 390');
-    await page.screenshot({ path: path.join(ARTIFACTS, '14_summary_derm_390.png') });
-    await page.locator('[data-scene-btn="general"]').click();
+    await page.locator('[data-member-pill="m_dad"]').click();
     await page.locator('[data-trend-sparkline]').first().waitFor({ state: 'visible' });
+    const generalBannerBg = await page
+      .locator('[data-summary-banner]')
+      .evaluate((el) => getComputedStyle(el).backgroundColor);
     check(
-      'V4 切回通用/慢病复诊场景',
-      (await page.locator('[data-scene-btn="general"]').getAttribute('aria-selected')) === 'true',
+      'V5 成人自动适配医疗青绿头部 + 慢病趋势 Sparkline',
+      generalBannerBg === 'rgb(15, 118, 110)',
+      generalBannerBg,
+    );
+    check(
+      'V5 切回爸爸后编辑草稿复位（身体图移除）',
+      (await page.locator('[data-summary-card] [data-derm-body-map]').count()) === 0,
     );
 
     // ---------- 6. 1280x800 wide-screen engine perspective ----------
@@ -563,6 +715,77 @@ async function main() {
     await page.locator('[data-engine-member]').waitFor({ state: 'visible' });
     check('透视台可重新展开', true);
 
+    // ---------- 6b. V5-M2/M3: AI 问答处方拒答 + 离线兜底 + 引用联动 ----------
+    // 模拟云端错误帧（200 SSE message 帧 → AiError），验证不挂起、诚实离线兜底。
+    let proxyCalls = 0;
+    await page.route('**/api/ai-proxy', async (route) => {
+      proxyCalls += 1;
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: 'data: {"message":"服务端未配置 AI API Key（probe 模拟错误帧）"}\n\n',
+      });
+    });
+    await page.locator('nav[aria-label="主导航"] button').nth(0).click();
+    await waitForShelf(page);
+    await page.locator('[data-pouch-card]').filter({ hasText: '爸爸' }).click();
+    await page.getByText('看病时间轴', { exact: true }).waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: 'AI 助手' }).click();
+    const aiDialog = page.getByRole('dialog', { name: 'AI 健康助手' });
+    await aiDialog.waitFor({ state: 'visible' });
+    // 抽屉打开即自动「解读当前档案袋」（1 次云端调用，mock 错误帧 → 离线兜底）
+    await aiDialog.locator('[data-offline-card]').waitFor({ state: 'visible', timeout: 10000 });
+    const callsBeforeChip = proxyCalls;
+    await aiDialog.getByRole('button', { name: '循证健康问答', exact: true }).click();
+    await aiDialog.getByRole('button', { name: '帮我开个降压药处方', exact: true }).click();
+    await aiDialog.locator('[data-refusal-card]').waitFor({ state: 'visible', timeout: 5000 });
+    const refusalText = await aiDialog.locator('[data-refusal-card]').innerText();
+    check(
+      'V5 处方 chip 本地拒答卡（0 云端调用）',
+      refusalText.includes('处方安全红线') && proxyCalls === callsBeforeChip,
+      `proxyCalls=${proxyCalls} baseline=${callsBeforeChip}`,
+    );
+    await page.locator('[data-rag-intercept]').waitFor({ state: 'visible', timeout: 5000 });
+    const interceptText = await page.locator('[data-rag-intercept]').innerText();
+    check(
+      'V5 右栏管线红色拦截徽章实时同步',
+      interceptText.includes('处方安全红线'),
+      interceptText.replace(/\s+/g, ' ').slice(0, 60),
+    );
+    check(
+      'V5 右栏 3 步管线追踪器可见',
+      await page.locator('[data-rag-pipeline-tracker]').isVisible(),
+    );
+    await page.screenshot({ path: path.join(ARTIFACTS, '16_ai_refusal_1280.png') });
+
+    await aiDialog.getByLabel('健康问题输入框').fill('发烧能吃布洛芬吗？');
+    await aiDialog.getByRole('button', { name: '发送问题' }).click();
+    await aiDialog.locator('[data-offline-card]').waitFor({ state: 'visible', timeout: 10000 });
+    const offlineText = await aiDialog.locator('[data-offline-card]').innerText();
+    check(
+      'V5 云端错误立即诚实离线兜底（不挂起）',
+      offlineText.includes('离线端侧循证速览') &&
+        offlineText.includes('未调用云端大模型') &&
+        proxyCalls === callsBeforeChip + 1,
+      `proxyCalls=${proxyCalls} baseline=${callsBeforeChip}`,
+    );
+    const citationCount = await aiDialog.locator('[data-citation-badge]').count();
+    check('V5 离线卡含可点击引用徽章', citationCount >= 1, `badges=${citationCount}`);
+    await aiDialog.locator('[data-citation-badge]').first().click();
+    const evidenceFocused = await page
+      .waitForFunction(
+        () => Boolean(document.querySelector('[data-evidence-card].ring-teal-400')),
+        null,
+        { timeout: 5000 },
+      )
+      .then(() => true)
+      .catch(() => false);
+    check('V5 引用点击 → 右栏证据卡滚动高亮', evidenceFocused);
+    await page.screenshot({ path: path.join(ARTIFACTS, '17_ai_offline_citation_1280.png') });
+    await aiDialog.getByRole('button', { name: '关闭', exact: true }).click();
+    await aiDialog.waitFor({ state: 'detached' });
+    await page.unroute('**/api/ai-proxy');
+
     // ---------- 7. Console / page errors ----------
     check('consoleErrors === 0', consoleErrors.length === 0, `count=${consoleErrors.length}`);
     check('pageErrors === 0', pageErrors.length === 0, `count=${pageErrors.length}`);
@@ -574,7 +797,7 @@ async function main() {
     console.log(`consoleErrors: ${consoleErrors.length}  pageErrors: ${pageErrors.length}`);
     console.log(`precache entries: ${precache.assets}（scripts ${precache.scripts ?? 0}）`);
     console.log(`screenshots: ${ARTIFACTS}`);
-    console.log(`V4-M5 UI probe: ${results.length - failures}/${results.length} PASS`);
+    console.log(`V5 Final UI probe: ${results.length - failures}/${results.length} PASS`);
 
     await context.close();
   } finally {
