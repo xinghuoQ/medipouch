@@ -663,7 +663,7 @@ export function PediatricGrowthCard({ member }: { member: MemberPouch }) {
             <ResponsiveContainer width="100%" height="100%">
               <LineChart
                 data={series}
-                margin={{ top: 8, right: 8, left: -16, bottom: 0 }}
+                margin={{ top: 8, right: 24, left: -16, bottom: 0 }}
               >
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
                 <XAxis

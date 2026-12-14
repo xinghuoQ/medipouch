@@ -805,7 +805,8 @@ export default function KnowledgeLookupModal({
                 </p>
               )}
               <p className="text-[11px] text-slate-400">
-                共 {filteredSnippets.length} 条白名单指南 · 点开看全文与出处
+                当前适用 {filteredSnippets.length} 条 / 全库{' '}
+                {guidelineDb.snippets.length} 条白名单指南 · 点开看全文与出处
               </p>
               {filteredSnippets.length === 0 ? (
                 <p className="py-8 text-center text-sm text-slate-400">
