@@ -92,6 +92,8 @@ interface KnowledgeLookupModalProps {
   onCaptureDrug?: () => void;
   /** 从检验卡「端侧 RAG 指南依据」进入时预填指南检索词并直达指南 tab。 */
   initialGuideQuery?: string;
+  /** V5.1 P1-1：成员切换回传 App，右栏透视台成员/CDSS/RAG 同步同一成员。 */
+  onMemberChange?: (memberId: string) => void;
 }
 
 function matchesDrug(drug: LeafletEntry, query: string): boolean {
@@ -128,6 +130,7 @@ export default function KnowledgeLookupModal({
   onClose,
   onCaptureDrug,
   initialGuideQuery,
+  onMemberChange,
 }: KnowledgeLookupModalProps) {
   const [tab, setTab] = useState<LookupTab>(
     initialGuideQuery ? 'guidelines' : 'drugs',
@@ -146,6 +149,8 @@ export default function KnowledgeLookupModal({
   const [aiRequest, setAiRequest] = useState<AiRequest | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [indexView, setIndexView] = useState(false);
+  // V5.1 P2：记录打开说明书时的搜索词，一键核对回显用户实际搜索的品牌
+  const [openedQuery, setOpenedQuery] = useState('');
   const [memberRag, setMemberRag] = useState<{
     memberId: string;
     trace: RagPipelineTrace;
@@ -179,11 +184,12 @@ export default function KnowledgeLookupModal({
       );
       setMemberRag({ memberId: member.id, trace });
       publishRagTrace(trace);
+      onMemberChange?.(member.id);
     })();
     return () => {
       cancelled = true;
     };
-  }, [memberId, members]);
+  }, [memberId, members, onMemberChange]);
 
   const memberGuidelineHits = useMemo(() => {
     if (!memberRag || memberRag.memberId !== memberId) return null;
@@ -250,6 +256,7 @@ export default function KnowledgeLookupModal({
 
   const openDrug = (drug: LeafletEntry) => {
     setSelectedDrug(drug);
+    setOpenedQuery(drugQuery.trim());
     setCheckResult(null);
     setCheckError('');
   };
@@ -263,9 +270,24 @@ export default function KnowledgeLookupModal({
         .where('memberId')
         .equals(selectedMember.id)
         .toArray();
+      // V5.1 P2：回显用户搜索命中的品牌（如 压氏达），而非硬编码首个品牌别名
+      const queryKey = openedQuery.toLowerCase();
+      const matchedBrand = queryKey
+        ? selectedDrug.brandNames.find((brand) =>
+            brand.toLowerCase().includes(queryKey),
+          )
+        : undefined;
+      const candidateBrand =
+        matchedBrand ?? selectedDrug.brandNames[0] ?? selectedDrug.genericName;
+      const drugLabel = matchedBrand
+        ? `${matchedBrand}（通用名：${selectedDrug.genericName}）`
+        : queryKey &&
+            selectedDrug.genericName.toLowerCase().includes(queryKey)
+          ? selectedDrug.genericName
+          : candidateBrand;
       const alerts = checkMedicationSafety(
         {
-          brandName: selectedDrug.brandNames[0] ?? selectedDrug.genericName,
+          brandName: candidateBrand,
           genericName: selectedDrug.genericName,
           activeIngredients: selectedDrug.activeIngredients,
           allergyClass: selectedDrug.allergyClass ?? undefined,
@@ -274,7 +296,7 @@ export default function KnowledgeLookupModal({
         selectedMember.allergies,
       );
       setCheckResult({
-        drugLabel: selectedDrug.brandNames[0] ?? selectedDrug.genericName,
+        drugLabel,
         memberName: selectedMember.name,
         alerts,
       });

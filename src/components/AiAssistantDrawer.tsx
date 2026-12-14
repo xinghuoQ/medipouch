@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   BookOpen,
   ChevronDown,
@@ -16,6 +16,7 @@ import { buildSnapshotQuery } from '../engine/ragRetriever';
 import {
   publishRagEvidenceFocus,
   publishRagTrace,
+  resolveRagCitation,
   runTransparentRagPipeline,
   type RagPipelineTrace,
   type RagTraceHit,
@@ -70,37 +71,105 @@ const CHANNEL_LABELS: Record<RagTraceHit['matchChannel'], string> = {
 const CITATION_SPLIT_RE = /(\[指南#\d+\]|\[说明书:[^\]]+\])/g;
 const CITATION_FULL_RE = /^(?:\[指南#\d+\]|\[说明书:[^\]]+\])$/;
 
+/* ---- V5.1 P0-1：按 memberId 持久化对话（sessionStorage），重开不重新生成 ---- */
+
+const STORAGE_PREFIX = 'mp_ai_drawer_v51_';
+
+interface PersistedDrawer {
+  mode: DrawerMode;
+  history: Record<DrawerMode, DrawerMessage[]>;
+}
+
+function loadPersisted(memberId: string): PersistedDrawer {
+  const fallback: PersistedDrawer = {
+    mode: 'explain',
+    history: { explain: [], qa: [] },
+  };
+  try {
+    const raw = sessionStorage.getItem(STORAGE_PREFIX + memberId);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as PersistedDrawer;
+    const restore = (list: DrawerMessage[] | undefined): DrawerMessage[] =>
+      (Array.isArray(list) ? list : []).map((msg) => ({
+        ...msg,
+        streaming: false,
+        offline:
+          msg.offline ||
+          (msg.role === 'assistant' && !msg.refused && !msg.text),
+      }));
+    return {
+      mode: parsed.mode === 'qa' ? 'qa' : 'explain',
+      history: {
+        explain: restore(parsed.history?.explain),
+        qa: restore(parsed.history?.qa),
+      },
+    };
+  } catch {
+    return fallback;
+  }
+}
+
 export default function AiAssistantDrawer({
   snapshot,
   onClose,
   initialQuestion,
 }: AiAssistantDrawerProps) {
+  const storageKey = STORAGE_PREFIX + snapshot.member.id;
+  const initialRef = useRef<PersistedDrawer | null>(null);
+  if (initialRef.current === null) {
+    initialRef.current = loadPersisted(snapshot.member.id);
+  }
+  const initial = initialRef.current;
+
   const [mode, setMode] = useState<DrawerMode>(
-    initialQuestion ? 'qa' : 'explain',
+    initialQuestion ? 'qa' : initial.mode,
   );
-  const [messages, setMessages] = useState<DrawerMessage[]>([]);
+  const [history, setHistory] = useState<Record<DrawerMode, DrawerMessage[]>>(
+    initial.history,
+  );
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [evidenceHit, setEvidenceHit] = useState<RagTraceHit | null>(null);
+
+  const messages = history[mode];
 
   const abortRef = useRef<AbortController | null>(null);
   const busyRef = useRef(false);
   const bufferRef = useRef('');
   const rafRef = useRef<number | null>(null);
-  const idRef = useRef(0);
+  const idRef = useRef(
+    Math.max(
+      0,
+      ...initial.history.explain.map((m) => m.id),
+      ...initial.history.qa.map((m) => m.id),
+    ),
+  );
   const lastRequestRef = useRef<{ mode: DrawerMode; query: string } | null>(null);
   const autoStartedRef = useRef(false);
   const listRef = useRef<HTMLDivElement>(null);
+  const modeRef = useRef(mode);
+  const historyRef = useRef(history);
+  modeRef.current = mode;
+  historyRef.current = history;
 
   const bodyText = 'text-sm leading-6';
   const chips =
     QUICK_CHIPS[snapshot.member.age < 14 ? 'child' : 'other'];
+  const hasSummary = history.explain.some(
+    (msg) => msg.role === 'assistant' && !msg.streaming,
+  );
+
+  /** 消息 id 全局唯一：跨两个 tab 的历史按 id 定位更新。 */
+  const mapMessages = (updater: (msg: DrawerMessage) => DrawerMessage) => {
+    setHistory((prev) => ({
+      explain: prev.explain.map(updater),
+      qa: prev.qa.map(updater),
+    }));
+  };
 
   const applyBuffer = (targetId: number) => {
     const text = bufferRef.current;
-    setMessages((prev) =>
-      prev.map((msg) => (msg.id === targetId ? { ...msg, text } : msg)),
-    );
+    mapMessages((msg) => (msg.id === targetId ? { ...msg, text } : msg));
   };
 
   /** rAF 合帧渲染 SSE 增量，避免逐 token setState 造成卡顿。 */
@@ -137,23 +206,26 @@ export default function AiAssistantDrawer({
     bufferRef.current = '';
     const refused =
       nextMode === 'qa' && trace.decision !== 'grounded_pass';
-    setMessages((prev) => [
+    setHistory((prev) => ({
       ...prev,
-      {
-        id: userId,
-        role: 'user',
-        text: nextMode === 'explain' ? '解读当前档案袋' : query,
-      },
-      {
-        id: assistantId,
-        role: 'assistant',
-        text: '',
-        streaming: !refused,
-        refused,
-        trace,
-        snapshot,
-      },
-    ]);
+      [nextMode]: [
+        ...prev[nextMode],
+        {
+          id: userId,
+          role: 'user',
+          text: nextMode === 'explain' ? '解读当前档案袋' : query,
+        },
+        {
+          id: assistantId,
+          role: 'assistant',
+          text: '',
+          streaming: !refused,
+          refused,
+          trace,
+          snapshot,
+        },
+      ],
+    }));
 
     // ② 拒答门：本地拦截，绝不调用 /api/ai-proxy
     if (refused) {
@@ -195,16 +267,14 @@ export default function AiAssistantDrawer({
       });
       flushNow(assistantId);
       // 超时 / 空流 → 离线循证速览；用户停止保留已生成内容与召回依据
-      setMessages((prev) =>
-        prev.map((msg) =>
-          msg.id === assistantId
-            ? {
-                ...msg,
-                streaming: false,
-                offline: timedOut || bufferRef.current === '',
-              }
-            : msg,
-        ),
+      mapMessages((msg) =>
+        msg.id === assistantId
+          ? {
+              ...msg,
+              streaming: false,
+              offline: timedOut || bufferRef.current === '',
+            }
+          : msg,
       );
     } catch {
       flushNow(assistantId);
@@ -212,16 +282,14 @@ export default function AiAssistantDrawer({
       // ③ 429 / 无 Key / 网络 / 超时 / 空流：立即终止 loading，
       //    渲染诚实的「离线端侧循证速览」卡（真实 acceptedHits 原文）；
       //    用户主动停止：保留已生成内容与召回依据（空内容也保留证据卡）
-      setMessages((prev) =>
-        prev.map((msg) =>
-          msg.id === assistantId
-            ? {
-                ...msg,
-                streaming: false,
-                offline: !stoppedByUser || bufferRef.current === '',
-              }
-            : msg,
-        ),
+      mapMessages((msg) =>
+        msg.id === assistantId
+          ? {
+              ...msg,
+              streaming: false,
+              offline: !stoppedByUser || bufferRef.current === '',
+            }
+          : msg,
       );
     } finally {
       clearTimeout(firstTokenTimer);
@@ -231,23 +299,51 @@ export default function AiAssistantDrawer({
     }
   };
 
-  // 打开抽屉即自动开始（仅一次）：有预填问题走问答模式，否则模式 A 解读
+  // 打开抽屉：有历史 → 原样恢复（不重新生成）；无历史才自动开始一次
   useEffect(() => {
     if (autoStartedRef.current) return;
     autoStartedRef.current = true;
     if (initialQuestion) {
-      void startStream('qa', initialQuestion);
-    } else {
+      const lastUser = [...initial.history.qa]
+        .reverse()
+        .find((msg) => msg.role === 'user');
+      if (lastUser?.text !== initialQuestion) {
+        void startStream('qa', initialQuestion);
+      }
+    } else if (initial.history.explain.length === 0) {
       void startStream('explain', '请解读当前档案袋');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // 非流式期间即时持久化；流式结束后（busy=false）也会触发一次完整落盘
+  useEffect(() => {
+    if (busyRef.current) return;
+    try {
+      sessionStorage.setItem(storageKey, JSON.stringify({ mode, history }));
+    } catch {
+      /* 存储不可用时静默降级为内存态 */
+    }
+  }, [mode, history, storageKey]);
+
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
       if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
+      // 关闭抽屉瞬间兜底落盘（含流式中断时的已生成内容）
+      try {
+        sessionStorage.setItem(
+          storageKey,
+          JSON.stringify({
+            mode: modeRef.current,
+            history: historyRef.current,
+          }),
+        );
+      } catch {
+        /* 忽略存储异常 */
+      }
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -259,8 +355,12 @@ export default function AiAssistantDrawer({
     if (next === mode) return;
     abortRef.current?.abort();
     setMode(next);
-    setMessages([]);
     setInput('');
+  };
+
+  const clearCurrent = () => {
+    abortRef.current?.abort();
+    setHistory((prev) => ({ ...prev, [mode]: [] }));
   };
 
   const sendQuery = (query: string) => {
@@ -275,23 +375,32 @@ export default function AiAssistantDrawer({
     if (last) void startStream(last.mode, last.query);
   };
 
-  /** 端侧管线追踪卡：发送即渲染，耗时为 performance.now() 实测。 */
+  /** V5.1 P0-2：端侧管线追踪折叠为单行 pill，点开可见检索词与阈值明细。 */
   const renderTraceCard = (trace: RagPipelineTrace) => (
-    <div
+    <details
       data-rag-trace
-      className="mb-2 rounded-xl bg-teal-50/70 px-2.5 py-2 text-[11px] leading-4 text-teal-800 ring-1 ring-teal-100"
+      className="group mb-2 rounded-full bg-teal-50/70 px-2.5 text-[11px] leading-4 text-teal-800 ring-1 ring-teal-100"
     >
-      <p className="font-semibold">
-        ⚡ 端侧 RAG 管线 {trace.elapsedMs.toFixed(1)}ms · 0 数据出域
-      </p>
-      <p className="mt-0.5 break-all text-teal-700">
-        检索词：{trace.rewrittenQuery}
-      </p>
-      <p className="mt-0.5 text-teal-600">
-        最高分 {trace.topScore.toFixed(2)} / 阈值 {trace.threshold.toFixed(2)} ·
-        采纳 {trace.acceptedHits.length} 条 · 过滤 {trace.filteredHits.length} 条
-      </p>
-    </div>
+      <summary className="flex min-h-8 cursor-pointer list-none items-center gap-1 [&::-webkit-details-marker]:hidden">
+        <span className="min-w-0 flex-1 truncate">
+          ⚡ 端侧 RAG {trace.elapsedMs.toFixed(1)}ms · 采纳{' '}
+          {trace.acceptedHits.length} 条 / 过滤 {trace.filteredHits.length} 条
+        </span>
+        <ChevronDown
+          size={12}
+          className="shrink-0 transition-transform group-open:rotate-180"
+        />
+      </summary>
+      <div className="pb-2">
+        <p className="break-all text-teal-700">
+          检索词：{trace.rewrittenQuery}
+        </p>
+        <p className="mt-0.5 text-teal-600">
+          最高分 {trace.topScore.toFixed(2)} / 阈值 {trace.threshold.toFixed(2)}{' '}
+          · 0 数据出域
+        </p>
+      </div>
+    </details>
   );
 
   /** 安全拒答卡：处方红线 / 低置信拦截，未调用云端。 */
@@ -329,10 +438,10 @@ export default function AiAssistantDrawer({
     </div>
   );
 
-  /** V5-M3 双向引用联动：桌面 → 右栏证据卡滚动高亮；移动 → 本地证据弹层。 */
+  /** V5-M3 双向引用联动：桌面 → 右栏证据卡滚动高亮+展开原文；移动 → 本地证据弹层。 */
   const handleCitationClick = (hit: RagTraceHit) => {
     if (window.matchMedia('(min-width: 1024px)').matches) {
-      publishRagEvidenceFocus(hit.id);
+      publishRagEvidenceFocus(hit.id, hit);
     } else {
       setEvidenceHit(hit);
     }
@@ -343,7 +452,7 @@ export default function AiAssistantDrawer({
       type="button"
       data-citation-badge
       onClick={() => handleCitationClick(hit)}
-      className="rounded-md bg-teal-100 px-1.5 py-0.5 text-[11px] font-medium text-teal-700 active:bg-teal-200"
+      className="inline-flex rounded-md bg-teal-100 px-1.5 py-0.5 text-[11px] font-medium text-teal-700 active:bg-teal-200"
     >
       {hit.citationTag}
     </button>
@@ -395,23 +504,105 @@ export default function AiAssistantDrawer({
     </div>
   );
 
-  /** 正文中的 [指南#id] / [说明书:药名] 渲染为可点击引用徽章。 */
-  const renderRichText = (text: string, trace?: RagPipelineTrace) =>
+  /** 引用标签 → 命中片段：本次采纳/过滤优先，白名单库兜底（P0-3 任意引用可点）。 */
+  const resolveHit = (
+    tag: string,
+    trace?: RagPipelineTrace,
+  ): RagTraceHit | null =>
+    trace?.acceptedHits.find((h) => h.citationTag === tag) ??
+    trace?.filteredHits.find((h) => h.citationTag === tag) ??
+    resolveRagCitation(tag);
+
+  /** 行内渲染：引用徽章 inline-flex（标点不孤行）+ **加粗**，0 原始符号。 */
+  const renderInline = (text: string, trace?: RagPipelineTrace): ReactNode[] =>
     text.split(CITATION_SPLIT_RE).map((part, index) => {
-      if (!CITATION_FULL_RE.test(part)) return <span key={index}>{part}</span>;
-      const hit = trace?.acceptedHits.find((h) => h.citationTag === part);
+      if (CITATION_FULL_RE.test(part)) {
+        const hit = resolveHit(part, trace);
+        if (!hit) return <span key={index}>{part}</span>;
+        return (
+          <button
+            key={index}
+            type="button"
+            data-citation-badge
+            onClick={() => handleCitationClick(hit)}
+            className="mx-0.5 inline-flex rounded-md bg-teal-50 px-1 py-0.5 align-baseline text-[11px] font-medium text-teal-700 ring-1 ring-teal-100 active:bg-teal-100"
+          >
+            {part}
+          </button>
+        );
+      }
+      const segments = part.split(/\*\*([^*]+)\*\*/g);
       return (
-        <button
-          key={index}
-          type="button"
-          data-citation-badge
-          onClick={() => hit && handleCitationClick(hit)}
-          className="mx-0.5 inline-flex rounded-md bg-teal-50 px-1 py-0.5 align-baseline text-[11px] font-medium text-teal-700 ring-1 ring-teal-100 active:bg-teal-100"
-        >
-          {part}
-        </button>
+        <span key={index}>
+          {segments.map((seg, j) =>
+            j % 2 === 1 ? (
+              <strong key={j} className="font-semibold text-slate-900">
+                {seg}
+              </strong>
+            ) : (
+              <span key={j}>{seg.replace(/\*\*/g, '')}</span>
+            ),
+          )}
+        </span>
       );
     });
+
+  /** V5.1 P0-2：轻量 Markdown（标题/加粗/有序无序列表/段落），两种模式通用。 */
+  const renderMarkdown = (text: string, trace?: RagPipelineTrace): ReactNode => {
+    const blocks: ReactNode[] = [];
+    let list: { ordered: boolean; items: string[] } | null = null;
+    const flushList = (key: string) => {
+      if (!list) return;
+      const items = list.items.map((item, i) => (
+        <li key={i}>{renderInline(item, trace)}</li>
+      ));
+      blocks.push(
+        list.ordered ? (
+          <ol key={key} className="list-decimal space-y-1 pl-5">
+            {items}
+          </ol>
+        ) : (
+          <ul key={key} className="list-disc space-y-1 pl-5">
+            {items}
+          </ul>
+        ),
+      );
+      list = null;
+    };
+    text.split('\n').forEach((line, index) => {
+      const trimmed = line.trim();
+      if (!trimmed) {
+        flushList(`l${index}`);
+        return;
+      }
+      const heading = trimmed.match(/^#{1,6}\s+(.*)$/);
+      if (heading) {
+        flushList(`l${index}`);
+        blocks.push(
+          <p key={`h${index}`} className="pt-1 text-[13px] font-bold text-slate-900">
+            {renderInline(heading[1], trace)}
+          </p>,
+        );
+        return;
+      }
+      const bullet = trimmed.match(/^[-*•]\s+(.*)$/);
+      const ordered = trimmed.match(/^\d+[.、)]\s+(.*)$/);
+      if (bullet || ordered) {
+        const isOrdered = Boolean(ordered);
+        const content = bullet ? bullet[1] : ordered![1];
+        if (!list || list.ordered !== isOrdered) {
+          flushList(`l${index}`);
+          list = { ordered: isOrdered, items: [] };
+        }
+        list.items.push(content);
+        return;
+      }
+      flushList(`l${index}`);
+      blocks.push(<p key={`p${index}`}>{renderInline(trimmed, trace)}</p>);
+    });
+    flushList('l-end');
+    return <div className="space-y-1.5">{blocks}</div>;
+  };
 
   const renderProvenance = (msg: DrawerMessage) => (
     <div className="mt-2 space-y-1.5 border-t border-slate-100 pt-2">
@@ -466,10 +657,10 @@ export default function AiAssistantDrawer({
     if (msg.offline && !msg.text) return renderOfflineCard(msg);
     return (
       <>
-        <p className={`whitespace-pre-wrap text-slate-800 ${bodyText}`}>
-          {renderRichText(msg.text, trace)}
+        <div className={`text-slate-800 ${bodyText}`}>
+          {renderMarkdown(msg.text, trace)}
           {msg.streaming && <span className="ml-0.5 animate-pulse text-teal-600">▍</span>}
-        </p>
+        </div>
         {msg.offline && msg.text && (
           <p className="mt-1.5 text-[10px] leading-4 text-amber-600">
             云端连接中断，以上为已生成的部分内容；未完成的回答可点击重试。
@@ -527,6 +718,16 @@ export default function AiAssistantDrawer({
                 {snapshot.member.name}的档案袋
               </span>
             </h2>
+            {messages.length > 0 && (
+              <button
+                type="button"
+                onClick={clearCurrent}
+                aria-label="清空当前对话"
+                className="h-11 shrink-0 rounded-xl px-2 text-xs text-slate-400 active:bg-slate-100"
+              >
+                清空
+              </button>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -651,7 +852,7 @@ export default function AiAssistantDrawer({
               <Square size={14} />
               停止生成
             </button>
-          ) : (
+          ) : hasSummary ? (
             <button
               type="button"
               onClick={() => void startStream('explain', '请解读当前档案袋')}
@@ -660,7 +861,7 @@ export default function AiAssistantDrawer({
               <RefreshCw size={15} />
               重新解读
             </button>
-          )}
+          ) : null}
           {mode === 'qa' && busy && (
             <button
               type="button"

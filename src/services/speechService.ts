@@ -2,6 +2,8 @@ export interface SpeakOptions {
   lang?: string;
   rate?: number;
   onEnd?: () => void;
+  /** 真实朗读失败（非用户取消/打断）时回调，供 UI 显示兜底提示。 */
+  onError?: () => void;
 }
 
 let currentUtterance: SpeechSynthesisUtterance | null = null;
@@ -32,11 +34,13 @@ export const speechService = {
     );
   },
 
-  speak(text: string, options: SpeakOptions = {}): void {
+  /** 返回是否成功发起朗读；不支持或异常时返回 false 并触发 onError。 */
+  speak(text: string, options: SpeakOptions = {}): boolean {
     const synth = getSynth();
     if (!synth || typeof SpeechSynthesisUtterance === 'undefined') {
+      options.onError?.();
       options.onEnd?.();
-      return;
+      return false;
     }
     try {
       synth.cancel();
@@ -54,13 +58,21 @@ export const speechService = {
         options.onEnd?.();
       };
       utterance.onend = finish;
-      utterance.onerror = finish;
+      utterance.onerror = (event) => {
+        const cancelled =
+          event.error === 'interrupted' || event.error === 'canceled';
+        finish();
+        if (!cancelled) options.onError?.();
+      };
 
       currentUtterance = utterance;
       synth.speak(utterance);
+      return true;
     } catch {
       currentUtterance = null;
+      options.onError?.();
       options.onEnd?.();
+      return false;
     }
   },
 

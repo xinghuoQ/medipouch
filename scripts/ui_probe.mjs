@@ -552,14 +552,13 @@ async function main() {
       `circles=${sparklineInfo.circles} dashed=${sparklineInfo.dashed}`,
     );
 
-    // V4: 8 模块摘要（0 照片时 06 收起，展开照片面板后 8 模块齐全）
+    // V5.1: 顺序编号（0 照片时 01-06，照片模块动态插为 05 后 01-07，不跳号不倒序）
     const moduleNos = await page.locator('[data-followup-module]').evaluateAll(
       (els) => els.map((el) => el.getAttribute('data-followup-module')),
     );
     check(
-      'V4 摘要渲染 01-05/07/08 七模块（无照片时 06 收起）',
-      ['01', '02', '03', '04', '05', '07', '08'].every((no) => moduleNos.includes(no)) &&
-        !moduleNos.includes('06'),
+      'V5.1 摘要无照片时 01-06 严格升序编号（照片模块收起）',
+      moduleNos.join(',') === '01,02,03,04,05,06',
       `modules=${moduleNos.join(',')}`,
     );
     // V5-M1：默认纯阅读视图（0 input），无手动场景按钮，趋势横幅去重
@@ -595,7 +594,7 @@ async function main() {
     await page
       .locator('[data-edit-drawer] input[type=file]')
       .setInputFiles({ name: 'stage.png', mimeType: 'image/png', buffer: tinyPng });
-    await page.locator('[data-followup-module="06"]').waitFor({ state: 'visible' });
+    await page.locator('[data-followup-photos]').waitFor({ state: 'visible' });
     await page.locator('[data-derm-toggle]').click();
     await page.locator('[data-edit-drawer] [data-derm-body-map]').waitFor({ state: 'visible' });
     const dermRegions = await page.locator('[data-edit-drawer] [data-derm-region]').count();
@@ -604,8 +603,15 @@ async function main() {
     await page.screenshot({ path: path.join(ARTIFACTS, '14_edit_drawer_390.png') });
     await page.locator('[data-save-edit]').click();
     await page.locator('[data-edit-drawer]').waitFor({ state: 'detached' });
-    const fullModuleCount = await page.locator('[data-followup-module]').count();
-    check('V5 保存返回预览后 8 模块齐全（照片已落库）', fullModuleCount === 8, `modules=${fullModuleCount}`);
+    const fullModuleNos = await page.locator('[data-followup-module]').evaluateAll(
+      (els) => els.map((el) => el.getAttribute('data-followup-module')),
+    );
+    const photoModuleNo = await page.locator('[data-followup-photos]').getAttribute('data-followup-module');
+    check(
+      'V5.1 保存返回预览后 01-07 严格升序（照片已落库、动态插为 05）',
+      fullModuleNos.join(',') === '01,02,03,04,05,06,07' && photoModuleNo === '05',
+      `modules=${fullModuleNos.join(',')} photos=${photoModuleNo}`,
+    );
     await page.locator('[data-summary-card] [data-derm-body-map]').waitFor({ state: 'visible' });
     check('V5 主卡按已选部位渲染只读身体图', true);
     const editedCardText = await page.locator('[data-summary-card]').innerText();

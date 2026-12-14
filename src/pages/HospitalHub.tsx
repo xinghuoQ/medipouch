@@ -260,7 +260,7 @@ export default function HospitalHub({
                     复诊病情摘要
                   </h2>
                   <p className="text-[11px] text-slate-400">
-                    8 模块结构化 · 30 秒向医生说明关键信息
+                    结构化临床摘要 · 30 秒向医生说明关键信息
                   </p>
                 </div>
                 <span className="rounded-full bg-red-50 px-2 py-1 text-[10px] font-medium text-red-600 ring-1 ring-red-100">

@@ -123,6 +123,7 @@ export default function App() {
           }}
           onMembersChanged={loadMembers}
           onOpenCapture={(docType) => setView({ name: 'capture', docType })}
+          onMemberChange={setFocusMemberId}
         />
       )}
 

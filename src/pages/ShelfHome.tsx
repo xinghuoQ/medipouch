@@ -26,6 +26,8 @@ interface ShelfHomeProps {
   onOpenPouch: (memberId: string) => void;
   onMembersChanged: () => void | Promise<void>;
   onOpenCapture?: (docType: CaptureDocType) => void;
+  /** V5.1 P1-1：查药抽屉成员切换 → 右栏透视台同步。 */
+  onMemberChange?: (memberId: string) => void;
 }
 
 interface PouchSummary {
@@ -429,6 +431,7 @@ export default function ShelfHome({
   onOpenPouch,
   onMembersChanged,
   onOpenCapture,
+  onMemberChange,
 }: ShelfHomeProps) {
   const [summaries, setSummaries] = useState<Record<string, PouchSummary>>({});
   const [vaccineBadges, setVaccineBadges] = useState<Record<string, number>>({});
@@ -498,7 +501,7 @@ export default function ShelfHome({
   const currentYear = new Date().getFullYear();
 
   return (
-    <main className="mx-auto min-h-dvh w-full max-w-[430px] px-4 pb-28 pt-2">
+    <main className="mx-auto min-h-dvh w-full max-w-[430px] px-4 pb-32 pt-2">
       <header className="flex h-11 items-center gap-2">
         <h1 className="min-w-0 flex-1 truncate text-lg font-bold tracking-tight text-slate-900">
           家医袋
@@ -710,6 +713,7 @@ export default function ShelfHome({
         <KnowledgeLookupModal
           members={members}
           onClose={() => setKnowledgeOpen(false)}
+          onMemberChange={onMemberChange}
           onCaptureDrug={
             onOpenCapture
               ? () => {

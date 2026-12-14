@@ -669,7 +669,9 @@ export function PediatricGrowthCard({ member }: { member: MemberPouch }) {
                 <XAxis
                   dataKey="date"
                   tick={{ fontSize: 10, fill: '#94a3b8' }}
-                  tickFormatter={(value) => String(value).slice(5)}
+                  tickFormatter={(value) => String(value).slice(0, 7)}
+                  interval={0}
+                  minTickGap={2}
                   axisLine={false}
                   tickLine={false}
                 />
@@ -695,6 +697,7 @@ export function PediatricGrowthCard({ member }: { member: MemberPouch }) {
                   stroke="#0284c7"
                   strokeWidth={2}
                   connectNulls
+                  isAnimationActive={false}
                   dot={{ r: 3, fill: '#0284c7' }}
                   activeDot={{ r: 5 }}
                 />

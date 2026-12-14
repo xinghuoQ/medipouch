@@ -1,6 +1,6 @@
 /**
- * V5-M4 验收脚本：50 条临床边界断言，直接加载 src/engine/*.ts（Node >= 23.6 原生类型剥离）。
- * 运行：node scripts/verify_rules.mjs   DoD：退出码 0 且打印 50/50 PASS
+ * V5.1 验收脚本：53 条临床边界断言，直接加载 src/engine/*.ts（Node >= 23.6 原生类型剥离）。
+ * 运行：node scripts/verify_rules.mjs   DoD：退出码 0 且打印 53/53 PASS
  */
 import { registerHooks } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -37,7 +37,7 @@ const { evaluateLabItem, resolveLabRef } = await import(
 const { collectSeries, analyzeTrend } = await import(
   '../src/engine/trendAnalyzer.ts'
 );
-const { checkMedicationSafety, checkActiveMedications, collectDietaryWarnings, checkMedicareImport } = await import(
+const { checkMedicationSafety, checkActiveMedications, collectDietaryWarnings, collectSeniorRedLineWarnings, checkMedicareImport } = await import(
   '../src/engine/cdssChecker.ts'
 );
 const { evaluateAntipyreticGuard } = await import(
@@ -47,9 +47,9 @@ const { redactPii } = await import('../src/engine/pdfReportParser.ts');
 const { buildDeterministicSnapshot, computeMedStats, buildFollowUpSummary, resolveDefaultScene } = await import(
   '../src/engine/snapshotBuilder.ts'
 );
-const { runTransparentRagPipeline } = await import('../src/engine/ragEngine.ts');
+const { runTransparentRagPipeline, resolveRagCitation } = await import('../src/engine/ragEngine.ts');
 
-const TOTAL = 50;
+const TOTAL = 53;
 let passed = 0;
 let failed = 0;
 function check(no, name, cond, detail = '') {
@@ -395,6 +395,47 @@ check(50, '宝宝种子 vitals 含 6 个有效数值身高点且按时间升序�
     && points.every((p) => Number.isFinite(p.height) && p.height > 0)
     && points.every((p, i) => i === 0 || points[i - 1].date < p.date)
     && points.every((p, i) => i === 0 || points[i - 1].height < p.height);
+})());
+
+// ---------- V5.1-M2：ASCVD 一级预防硬过滤 / 单方退烧药排序 / 双抗 DDI 进长辈红线 ----------
+const grandma = {
+  id: 'm_grandma', name: '奶奶', relation: '祖母', gender: 'female', birthYear: 1948,
+  themeColor: 'yellow', allergies: ['头孢类抗生素'],
+  chronicConditions: ['冠心病（支架术后）', '2型糖尿病'], isDemo: true,
+  surgeries: ['2021年 冠状动脉支架植入术（前降支 1 枚）'], transfusions: [],
+};
+const grandmaSnapshot = buildDeterministicSnapshot(grandma, [], grandmaMeds, NOW);
+check(51, '奶奶支架术后 ASCVD：RAG 召回硬过滤「一级预防」指南（爸爸无 ASCVD 仍可召回）', (() => {
+  const query = '阿司匹林一级预防的适用人群';
+  const trace = runTransparentRagPipeline(query, grandmaSnapshot);
+  const all = [...trace.acceptedHits, ...trace.filteredHits];
+  const dadTrace = runTransparentRagPipeline(query, dadRagSnapshot);
+  return all.every((h) => h.id !== 'G063' && !h.title.includes('一级预防'))
+    && dadTrace.acceptedHits.some((h) => h.id === 'G063');
+})());
+const baby = {
+  id: 'm_baby', name: '宝宝', relation: '女儿', gender: 'female', birthYear: 2020,
+  themeColor: 'sky', allergies: ['青霉素类'], chronicConditions: [], isDemo: true,
+  surgeries: ['无手术史'], transfusions: ['无输血史'],
+};
+check(52, '发烧/对乙酰氨基酚查询：单方排序严格优先复方，[说明书:对乙酰氨基酚] 唯一指向单方', (() => {
+  const babySnapshot = buildDeterministicSnapshot(baby, [], [], NOW);
+  const trace = runTransparentRagPipeline('宝宝发烧能吃对乙酰氨基酚吗', babySnapshot);
+  const single = trace.acceptedHits.findIndex((h) => h.id === 'D:对乙酰氨基酚片');
+  const combo = trace.acceptedHits.findIndex((h) => h.id === 'D:酚麻美敏片');
+  const cited = resolveRagCitation('[说明书:对乙酰氨基酚]');
+  return single >= 0 && (combo === -1 || single < combo)
+    && cited?.id === 'D:对乙酰氨基酚片'
+    && cited?.title.includes('对乙酰氨基酚片');
+})());
+check(53, '奶奶双抗 DDI（阿司匹林+氯吡格雷）进入长辈红线 critical 项且红线排前', (() => {
+  const items = collectSeniorRedLineWarnings(grandmaMeds, ['头孢类抗生素']);
+  const ddi = items.find((w) => w.severity === 'critical'
+    && w.warning.includes('阿司匹林') && w.warning.includes('氯吡格雷'));
+  const firstCaution = items.findIndex((w) => w.severity === 'caution');
+  const lastCritical = items.map((w) => w.severity).lastIndexOf('critical');
+  return Boolean(ddi) && ddi.drugNames.includes('拜阿司匹灵') && ddi.drugNames.includes('波立维')
+    && (firstCaution === -1 || lastCritical < firstCaution);
 })());
 
 console.log('----------------------------------------');

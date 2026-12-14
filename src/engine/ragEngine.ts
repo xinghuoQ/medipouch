@@ -59,6 +59,8 @@ interface DrugRule {
   usageSummary: string;
   dietaryWarnings: string[];
   feverMedClass?: string;
+  /** V5.1 P1-2：复方感冒药标志（单方退烧药排序优先复方） */
+  isCombo?: boolean;
 }
 
 /** 症状同义词组：口语 ↔ 书面（退烧↔退热 等），仅用于端侧确定性扩展。 */
@@ -114,6 +116,8 @@ function guidelineCitationTag(id: string): string {
 }
 
 function drugShortName(drug: DrugRule): string {
+  // V5.1 P1-2：复方药引用标签用通用名，避免与单方共享成分名导致引用错指复方
+  if (drug.isCombo) return drug.genericName;
   return drug.activeIngredients[0] || drug.genericName;
 }
 
@@ -150,12 +154,19 @@ function recallGuidelines(
   tagTerms: string[],
   age: number,
   drugEntitiesInRaw: string[],
+  hasAscvd: boolean,
 ): RagTraceHit[] {
   const group = ageGroupOf(age);
   const pool = guidelinePool.filter(
     (s) =>
       (s.targetGroups.includes(group) || s.targetGroups.includes('all')) &&
-      !(age >= 14 && s.population === 'pediatric'),
+      !(age >= 14 && s.population === 'pediatric') &&
+      // V5.1 P1-2：已确诊 ASCVD（冠心病/支架/心梗/脑卒中）成员硬过滤「一级预防」指南
+      !(
+        hasAscvd &&
+        (s.title.includes('一级预防') ||
+          s.keywords.some((k) => k.includes('一级预防')))
+      ),
   );
   const hits: RagTraceHit[] = [];
 
@@ -254,10 +265,15 @@ function recallDrugLeaflets(
     // 原始提问药名出现在本药「联用提醒」中 → 相互作用相关（如 布洛芬 × 阿司匹林）
     const interactionHit = drugEntitiesInRaw.some((t) => haystack.includes(t));
 
+    // V5.1 P1-2：发烧/对乙酰氨基酚查询时复方感冒药降权，单方退烧药严格排前
+    const comboPenalty =
+      drug.isCombo && (feverQuery || effectiveLower.includes('对乙酰氨基酚'));
+
     let score = 0;
     let matchChannel: RagTraceHit['matchChannel'];
     if (rawEntityHits.length > 0) {
       score += 0.62 + Math.min(0.15, 0.05 * matchedTerms.length);
+      if (comboPenalty) score -= 0.25;
       matchChannel = 'drug_entity';
     } else if (profileEntityHits.length > 0) {
       score += 0.45 + Math.min(0.1, 0.05 * profileHits.length);
@@ -265,6 +281,7 @@ function recallDrugLeaflets(
       matchChannel = 'profile_context';
     } else if (feverSymptomHit) {
       score += 0.58 + Math.min(0.12, 0.04 * matchedTerms.length);
+      if (drug.isCombo) score -= 0.2;
       matchChannel = 'symptom_keyword';
     } else {
       score += 0.45 + 0.2 * coverage;
@@ -340,6 +357,12 @@ export function runTransparentRagPipeline(
   const effectiveQuery = buildEffectiveQuery(query);
   const effectiveLower = effectiveQuery.toLowerCase();
   const terms = expandQueryTerms(effectiveQuery, guidelinePool);
+  // V5.1 P1-2：慢病/手术史含已确诊 ASCVD → 一级预防指南硬过滤
+  const ascvdPattern = /冠心病|支架|心梗|心肌梗死|脑卒中|脑梗/;
+  const hasAscvd = [
+    ...snapshot.member.chronicConditions,
+    ...snapshot.member.surgeries,
+  ].some((item) => ascvdPattern.test(item));
   const allHits = [
     ...recallGuidelines(
       effectiveLower,
@@ -347,6 +370,7 @@ export function runTransparentRagPipeline(
       tagTerms,
       snapshot.member.age,
       drugEntitiesInRaw,
+      hasAscvd,
     ),
     ...recallDrugLeaflets(effectiveLower, terms, tagTerms, drugEntitiesInRaw, drugEntitiesInRewritten),
   ];
@@ -419,17 +443,57 @@ export function getLatestRagTrace(): RagPipelineTrace | null {
   return latestTrace;
 }
 
-/* ---- 引用聚焦联动（左侧引用徽章 → 右栏证据卡滚动高亮） ---- */
+/* ---- 引用聚焦联动（左侧引用徽章 → 右栏证据卡滚动高亮 + 自动展开原文） ---- */
 
-const focusListeners = new Set<(hitId: string) => void>();
+const focusListeners = new Set<(hitId: string, hit?: RagTraceHit) => void>();
 
-export function publishRagEvidenceFocus(hitId: string): void {
-  for (const listener of focusListeners) listener(hitId);
+export function publishRagEvidenceFocus(hitId: string, hit?: RagTraceHit): void {
+  for (const listener of focusListeners) listener(hitId, hit);
 }
 
 export function subscribeRagEvidenceFocus(
-  listener: (hitId: string) => void,
+  listener: (hitId: string, hit?: RagTraceHit) => void,
 ): () => void {
   focusListeners.add(listener);
   return () => focusListeners.delete(listener);
+}
+
+/**
+ * V5.1 P0-3：按引用标签从白名单库兜底解析（模型输出的引用可能不在本次
+ * acceptedHits 内），保证任意 [指南#id] / [说明书:名] 点击都能定位原文。
+ */
+export function resolveRagCitation(citationTag: string): RagTraceHit | null {
+  for (const snippet of guidelinePool) {
+    if (guidelineCitationTag(snippet.id) === citationTag) {
+      return {
+        id: snippet.id,
+        citationTag,
+        sourceType: 'guideline',
+        title: snippet.title,
+        sourceName: snippet.sourceName,
+        excerpt: snippet.content,
+        matchChannel: 'semantic_overlap',
+        matchedTerms: [],
+        score: 0,
+        passedThreshold: false,
+      };
+    }
+  }
+  for (const drug of drugPool) {
+    if (`[说明书:${drugShortName(drug)}]` === citationTag) {
+      return {
+        id: `D:${drug.genericName}`,
+        citationTag,
+        sourceType: 'drug_leaflet',
+        title: `${drug.genericName}（${drug.brandNames.join(' / ')}）`,
+        sourceName: `药品说明书白名单 · ${drug.category}`,
+        excerpt: `${drug.usageSummary} 饮食与联用提醒：${drug.dietaryWarnings.join('；')}。`,
+        matchChannel: 'drug_entity',
+        matchedTerms: [],
+        score: 0,
+        passedThreshold: false,
+      };
+    }
+  }
+  return null;
 }

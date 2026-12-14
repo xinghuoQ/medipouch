@@ -304,6 +304,33 @@ export function checkActiveMedications(
   return alerts;
 }
 
+/**
+ * V5.1 P1-2：长辈高危红线聚合 = 饮食/行为禁忌 + 在用药 DDI（升级为 critical），
+ * 使双抗出血等高危相互作用直接出现在日常用药视图的 🔴 高危红线区。
+ */
+export function collectSeniorRedLineWarnings(
+  meds: MedicationRecord[],
+  memberAllergies: string[],
+): DietaryWarningItem[] {
+  const items = collectDietaryWarnings(meds);
+  const ddiAlerts = checkActiveMedications(meds, memberAllergies).filter(
+    (alert) => alert.type === 'ddi',
+  );
+  for (const alert of ddiAlerts) {
+    items.push({
+      drugName: alert.conflictingDrugNames[0] ?? '',
+      genericName: '',
+      drugNames: [...alert.conflictingDrugNames],
+      warning: `${alert.title}：${alert.detail}`,
+      severity: 'critical',
+    });
+  }
+  return [
+    ...items.filter((item) => item.severity === 'critical'),
+    ...items.filter((item) => item.severity === 'caution'),
+  ];
+}
+
 export interface MedicareDrugCheck {
   visitIndex: number;
   drugIndex: number;

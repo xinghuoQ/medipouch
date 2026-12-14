@@ -115,19 +115,47 @@ export default function EnginePerspective({
     getLatestRagTrace(),
   );
   const [focusedHitId, setFocusedHitId] = useState<string | null>(null);
+  const [expandedIds, setExpandedIds] = useState<string[]>([]);
+  const [pinnedHit, setPinnedHit] = useState<RagTraceHit | null>(null);
   const ragSectionRef = useRef<HTMLElement | null>(null);
   const focusTimerRef = useRef<number | null>(null);
 
   useEffect(() => subscribeRagTrace(setLiveTrace), []);
 
+  // 新一轮检索 → 移除上一轮兜底置顶的证据卡
+  useEffect(() => {
+    setPinnedHit(null);
+  }, [liveTrace]);
+
   useEffect(
     () =>
-      subscribeRagEvidenceFocus((hitId) => {
+      subscribeRagEvidenceFocus((hitId, hit) => {
         setFocusedHitId(hitId);
-        const card = ragSectionRef.current?.querySelector(
-          `[data-evidence-card="${CSS.escape(hitId)}"]`,
+        // P0-3：聚焦即自动展开该证据卡的白名单原文
+        setExpandedIds((prev) =>
+          prev.includes(hitId) ? prev : [...prev, hitId],
         );
-        card?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const selector = `[data-evidence-card="${CSS.escape(hitId)}"]`;
+        const scrollToCard = () => {
+          ragSectionRef.current
+            ?.querySelector(selector)
+            ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        };
+        if (ragSectionRef.current?.querySelector(selector)) {
+          scrollToCard();
+        } else {
+          // 引用不在当前 acceptedHits（被过滤/白名单兜底）→ 置顶渲染聚焦卡
+          const trace = getLatestRagTrace();
+          const resolved =
+            hit ??
+            trace?.acceptedHits.find((h) => h.id === hitId) ??
+            trace?.filteredHits.find((h) => h.id === hitId) ??
+            null;
+          if (resolved) {
+            setPinnedHit(resolved);
+            window.setTimeout(scrollToCard, 60);
+          }
+        }
         if (focusTimerRef.current != null) window.clearTimeout(focusTimerRef.current);
         focusTimerRef.current = window.setTimeout(() => {
           setFocusedHitId(null);
@@ -171,6 +199,67 @@ export default function EnginePerspective({
       ),
     [snapshot],
   );
+
+  /** V5.1 P0-3：证据卡含可展开白名单原文；引用聚焦时自动展开。 */
+  const renderEvidenceCard = (hit: RagTraceHit) => {
+    const expanded = expandedIds.includes(hit.id);
+    return (
+      <div
+        key={hit.id}
+        data-evidence-card={hit.id}
+        className={`rounded-lg p-2 ring-1 transition-all ${
+          focusedHitId === hit.id
+            ? 'bg-teal-50 ring-2 ring-teal-400'
+            : 'bg-slate-50 ring-slate-200/60'
+        }`}
+      >
+        <p className="truncate text-[10px] font-semibold text-slate-700">
+          {hit.citationTag} {hit.title}
+        </p>
+        <p className="mt-0.5 flex items-center gap-1 text-[9px] text-slate-400">
+          <span className="shrink-0 rounded-full bg-teal-50 px-1.5 py-0.5 text-teal-600 ring-1 ring-teal-100">
+            {CHANNEL_LABELS[hit.matchChannel]}
+          </span>
+          <span className="truncate">{hit.sourceName}</span>
+        </p>
+        <div className="mt-1 flex items-center gap-1.5">
+          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-200/70">
+            <div
+              className="h-full rounded-full bg-teal-500"
+              style={{ width: `${Math.round(hit.score * 100)}%` }}
+            />
+          </div>
+          <span className="text-[9px] font-bold tabular-nums text-slate-600">
+            {hit.score.toFixed(2)}
+          </span>
+        </div>
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() =>
+            setExpandedIds((prev) =>
+              expanded ? prev.filter((id) => id !== hit.id) : [...prev, hit.id],
+            )
+          }
+          className="mt-1 flex items-center gap-0.5 text-[9px] font-medium text-teal-600"
+        >
+          <ChevronDown
+            size={10}
+            className={`transition-transform ${expanded ? 'rotate-180' : ''}`}
+          />
+          白名单原文
+        </button>
+        {expanded && (
+          <p
+            data-evidence-excerpt
+            className="mt-1 rounded-md bg-white p-1.5 text-[10px] leading-4 text-slate-600 ring-1 ring-slate-200/60"
+          >
+            {hit.excerpt}
+          </p>
+        )}
+      </div>
+    );
+  };
 
   return (
     <aside
@@ -328,7 +417,7 @@ export default function EnginePerspective({
                                 ok ? 'text-emerald-700' : 'text-red-600'
                               }`}
                             >
-                              {ok ? '通过' : `命中 ${hits.length} 条`}
+                              {ok ? '未检出高危冲突' : `命中 ${hits.length} 条`}
                             </span>
                           </p>
                           {!ok && (
@@ -432,42 +521,12 @@ export default function EnginePerspective({
                           </p>
                         )}
                         <div className="mt-1.5 space-y-1.5">
-                          {liveTrace.acceptedHits.map((hit) => (
-                            <div
-                              key={hit.id}
-                              data-evidence-card={hit.id}
-                              className={`rounded-lg p-2 ring-1 transition-all ${
-                                focusedHitId === hit.id
-                                  ? 'bg-teal-50 ring-2 ring-teal-400'
-                                  : 'bg-slate-50 ring-slate-200/60'
-                              }`}
-                            >
-                              <p className="truncate text-[10px] font-semibold text-slate-700">
-                                {hit.citationTag} {hit.title}
-                              </p>
-                              <p className="mt-0.5 flex items-center gap-1 text-[9px] text-slate-400">
-                                <span className="shrink-0 rounded-full bg-teal-50 px-1.5 py-0.5 text-teal-600 ring-1 ring-teal-100">
-                                  {CHANNEL_LABELS[hit.matchChannel]}
-                                </span>
-                                <span className="truncate">
-                                  {hit.sourceName}
-                                </span>
-                              </p>
-                              <div className="mt-1 flex items-center gap-1.5">
-                                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-200/70">
-                                  <div
-                                    className="h-full rounded-full bg-teal-500"
-                                    style={{
-                                      width: `${Math.round(hit.score * 100)}%`,
-                                    }}
-                                  />
-                                </div>
-                                <span className="text-[9px] font-bold tabular-nums text-slate-600">
-                                  {hit.score.toFixed(2)}
-                                </span>
-                              </div>
-                            </div>
-                          ))}
+                          {pinnedHit &&
+                            !liveTrace.acceptedHits.some(
+                              (h) => h.id === pinnedHit.id,
+                            ) &&
+                            renderEvidenceCard(pinnedHit)}
+                          {liveTrace.acceptedHits.map(renderEvidenceCard)}
                           {liveTrace.acceptedHits.length === 0 && (
                             <p className="text-[10px] text-slate-400">
                               无达到准入阈值（{liveTrace.threshold.toFixed(2)}

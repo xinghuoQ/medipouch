@@ -136,9 +136,9 @@ function Sparkline({
       )}
       {limitY != null && limit != null && (
         <text
-          x={width - 4}
-          y={y(points[points.length - 1].value) < limitY ? limitY + 12 : limitY - 3}
-          textAnchor="end"
+          x={padX - 12}
+          y={Math.min(Math.max(limitY - 4, 9), height - 18)}
+          textAnchor="start"
           fontSize={8.5}
           fill="#b45309"
         >
@@ -212,15 +212,18 @@ function ModuleBlock({
   title,
   children,
   style,
+  photos,
 }: {
   no: string;
   title: string;
   children: ReactNode;
   style?: CSSProperties;
+  photos?: boolean;
 }) {
   return (
     <section
       data-followup-module={no}
+      data-followup-photos={photos ? 'true' : undefined}
       style={{
         marginTop: 12,
         background: 'rgba(248, 250, 252, 0.7)',
@@ -313,7 +316,7 @@ interface FollowUpSummaryCardProps {
   feverLogs: FeverMedLog[];
   vaccines: VaccineRecord[];
   scene: FollowUpScene;
-  /** PNG 导出模式：隐藏工具栏，0 照片时完全隐藏 06 模块 */
+  /** PNG 导出模式：隐藏工具栏，0 照片时完全隐藏照片模块 */
   exporting: boolean;
   exportRef: RefObject<HTMLDivElement | null>;
   /** V5-M1：编辑草稿（主诉/诉求/皮肤标注），由 HospitalHub 持有并与编辑抽屉共享 */
@@ -352,12 +355,20 @@ export default function FollowUpSummaryCard({
 
   // V5-M1：主卡恒为纯医生阅读视图，编辑全部收敛到 FollowUpEditDrawer
   const sceneColors = SCENE_COLORS[summary.scene];
+  // V5.1 P1-3：「无手术史/无输血史/无已知药物过敏」等否定描述不进高危红条
+  const isNegativeHistory = (value: string) => /^无/.test(value.trim());
+  const positiveAllergies = summary.member.allergies.filter(
+    (item) => !isNegativeHistory(item),
+  );
+  const positiveSurgeries = summary.member.surgeries.filter(
+    (item) => !isNegativeHistory(item),
+  );
   const riskItems: string[] = [];
-  if (summary.member.allergies.length > 0) {
-    riskItems.push(`过敏史：${summary.member.allergies.join('、')}`);
+  if (positiveAllergies.length > 0) {
+    riskItems.push(`过敏史：${positiveAllergies.join('、')}`);
   }
-  if (summary.member.surgeries.length > 0) {
-    riskItems.push(`手术史：${summary.member.surgeries.join('；')}`);
+  if (positiveSurgeries.length > 0) {
+    riskItems.push(`手术史：${positiveSurgeries.join('；')}`);
   }
   for (const alert of summary.safetyAlerts) {
     riskItems.push(alert.title);
@@ -381,6 +392,9 @@ export default function FollowUpSummaryCard({
 
   const genderLabel = member.gender === 'male' ? '男' : '女';
   const showPhotoModule = summary.hasPhotos;
+  // V5.1 P1-3：顺序编号 01-04 固定，照片模块动态插为 05，后续模块顺延不跳号
+  const noTriggers = showPhotoModule ? '06' : '05';
+  const noAppeals = showPhotoModule ? '07' : '06';
 
   return (
     <div ref={exportRef} data-summary-card style={rootStyle}>
@@ -488,7 +502,34 @@ export default function FollowUpSummaryCard({
           🟢 无已知药物过敏 · 无高危用药提醒
         </div>
       )}
-      {/* 02 当前主诉 + 场景专属首屏速览（SBAR Situation 置顶，切场景首屏立即差异化） */}
+      {/* 01 基本信息与既往史（V5.1：顺序编号首位，关键风险已置顶横幅） */}
+      <ModuleBlock no="01" title="基本信息与既往史">
+        <div style={{ ...bodyTextStyle, fontWeight: 600 }}>
+          {summary.member.age} 岁 · {genderLabel}
+          {summary.member.bloodType ? ` · 血型 ${summary.member.bloodType}` : ''} · 过敏史：
+          {summary.member.allergies.length > 0
+            ? summary.member.allergies.join('、')
+            : '无已知药物过敏'}
+        </div>
+        <div style={{ marginTop: 6 }}>
+          <div style={subLabelStyle}>确诊慢病</div>
+          {summary.member.chronicConditions.length > 0 ? (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 5 }}>
+              {summary.member.chronicConditions.map((condition) => (
+                <Chip key={condition} text={condition} />
+              ))}
+            </div>
+          ) : (
+            <div style={emptyTextStyle}>未记录</div>
+          )}
+        </div>
+        <div style={{ ...bodyTextStyle, marginTop: 8 }} data-summary-surgery>
+          <div>手术史：{summary.member.surgeries.length > 0 ? summary.member.surgeries.join('；') : '未记录'}</div>
+          <div>输血史：{summary.member.transfusions.length > 0 ? summary.member.transfusions.join('；') : '未记录'}</div>
+        </div>
+      </ModuleBlock>
+
+      {/* 02 当前主诉 + 场景专属首屏速览（含核心趋势与近期异常指标） */}
       <ModuleBlock no="02" title={SCENE_MODULE2_TITLES[summary.scene]}>
         {/* V5-M1：通用场景存在趋势卡时不再渲染重复的绿色速览框（每个趋势只出现一次） */}
         {(summary.scene !== 'general' || summary.trendAlerts.length === 0) && (
@@ -605,35 +646,63 @@ export default function FollowUpSummaryCard({
           </div>
         )}
 
+        {/* V5.1 P1-3：核心指标与检验异常并入 02 主诉模块，保证可见编号严格升序 */}
+        <div style={{ ...subLabelStyle, marginTop: 8 }}>近期异常指标</div>
+        {summary.abnormalLabs.length > 0 ? (
+          summary.abnormalLabs.map((item) => {
+            const meta =
+              item.status === 'high' || item.status === 'low' || item.status === 'red_flag'
+                ? ABNORMAL_META[item.status as Exclude<LabStatus, 'normal' | 'unknown'>]
+                : null;
+            if (!meta) return null;
+            return (
+              <div
+                key={`${item.canonicalId ?? item.rawName}-${item.testDate}`}
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'flex-start',
+                  gap: 8,
+                  borderBottom: '1px dashed #e2e8f0',
+                  padding: '5px 0',
+                }}
+              >
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 12, fontWeight: 600 }}>{item.standardName}</div>
+                  <div style={{ color: '#94a3b8', fontSize: 10, marginTop: 1 }}>
+                    {item.testDate} · {item.hospital}
+                  </div>
+                </div>
+                <div style={{ flexShrink: 0, textAlign: 'right' }}>
+                  <div style={{ fontSize: 12.5, fontWeight: 700 }}>
+                    {item.value}{' '}
+                    <span style={{ color: '#64748b', fontSize: 10, fontWeight: 500 }}>
+                      {item.unit}
+                    </span>
+                  </div>
+                  <span
+                    style={{
+                      background: meta.background,
+                      borderRadius: 999,
+                      color: meta.color,
+                      display: 'inline-block',
+                      fontSize: 10,
+                      fontWeight: 700,
+                      marginTop: 2,
+                      padding: '1px 7px',
+                    }}
+                  >
+                    {meta.label}
+                  </span>
+                </div>
+              </div>
+            );
+          })
+        ) : (
+          <div style={emptyTextStyle}>近期检验未见超出参考范围的指标</div>
+        )}
         <div style={{ ...subLabelStyle, marginTop: 8 }}>当前主诉</div>
         <div style={{ ...bodyTextStyle, fontWeight: 600 }}>{summary.chiefComplaint}</div>
-      </ModuleBlock>
-
-      {/* 01 基本信息与既往史（SBAR Background，紧凑：关键风险已置顶横幅） */}
-      <ModuleBlock no="01" title="基本信息与既往史">
-        <div style={{ ...bodyTextStyle, fontWeight: 600 }}>
-          {summary.member.age} 岁 · {genderLabel}
-          {summary.member.bloodType ? ` · 血型 ${summary.member.bloodType}` : ''} · 过敏史：
-          {summary.member.allergies.length > 0
-            ? summary.member.allergies.join('、')
-            : '无已知药物过敏'}
-        </div>
-        <div style={{ marginTop: 6 }}>
-          <div style={subLabelStyle}>确诊慢病</div>
-          {summary.member.chronicConditions.length > 0 ? (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 5 }}>
-              {summary.member.chronicConditions.map((condition) => (
-                <Chip key={condition} text={condition} />
-              ))}
-            </div>
-          ) : (
-            <div style={emptyTextStyle}>未记录</div>
-          )}
-        </div>
-        <div style={{ ...bodyTextStyle, marginTop: 8 }} data-summary-surgery>
-          <div>手术史：{summary.member.surgeries.length > 0 ? summary.member.surgeries.join('；') : '未记录'}</div>
-          <div>输血史：{summary.member.transfusions.length > 0 ? summary.member.transfusions.join('；') : '未记录'}</div>
-        </div>
       </ModuleBlock>
 
       {/* 03 病程时间轴 */}
@@ -698,73 +767,8 @@ export default function FollowUpSummaryCard({
         </div>
       </ModuleBlock>
 
-      {/* 04 + 05：宽画布并排，窄屏纵向堆叠 */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
-          gap: 12,
-          marginTop: 14,
-        }}
-      >
-        <ModuleBlock no="04" title="核心指标与检验异常" style={{ marginTop: 0 }}>
-              <div style={subLabelStyle}>近期异常指标</div>
-              {summary.abnormalLabs.length > 0 ? (
-                summary.abnormalLabs.map((item) => {
-                  const meta =
-                    item.status === 'high' || item.status === 'low' || item.status === 'red_flag'
-                      ? ABNORMAL_META[item.status as Exclude<LabStatus, 'normal' | 'unknown'>]
-                      : null;
-                  if (!meta) return null;
-                  return (
-                    <div
-                      key={`${item.canonicalId ?? item.rawName}-${item.testDate}`}
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'flex-start',
-                        gap: 8,
-                        borderBottom: '1px dashed #e2e8f0',
-                        padding: '5px 0',
-                      }}
-                    >
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: 12, fontWeight: 600 }}>{item.standardName}</div>
-                        <div style={{ color: '#94a3b8', fontSize: 10, marginTop: 1 }}>
-                          {item.testDate} · {item.hospital}
-                        </div>
-                      </div>
-                      <div style={{ flexShrink: 0, textAlign: 'right' }}>
-                        <div style={{ fontSize: 12.5, fontWeight: 700 }}>
-                          {item.value}{' '}
-                          <span style={{ color: '#64748b', fontSize: 10, fontWeight: 500 }}>
-                            {item.unit}
-                          </span>
-                        </div>
-                        <span
-                          style={{
-                            background: meta.background,
-                            borderRadius: 999,
-                            color: meta.color,
-                            display: 'inline-block',
-                            fontSize: 10,
-                            fontWeight: 700,
-                            marginTop: 2,
-                            padding: '1px 7px',
-                          }}
-                        >
-                          {meta.label}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })
-              ) : (
-                <div style={emptyTextStyle}>近期检验未见超出参考范围的指标</div>
-              )}
-        </ModuleBlock>
-
-        <ModuleBlock no="05" title="治疗记录" style={{ marginTop: 0 }}>
+      {/* 04 治疗记录（V5.1：核心指标与检验异常已并入 02 主诉模块） */}
+      <ModuleBlock no="04" title="治疗记录">
           {summary.safetyAlerts.length > 0 && (
             <div
               style={{
@@ -823,12 +827,11 @@ export default function FollowUpSummaryCard({
           ) : (
             <div style={emptyTextStyle}>暂无在服药物记录</div>
           )}
-        </ModuleBlock>
-      </div>
+      </ModuleBlock>
 
-      {/* 06 病情照片对比：只读展示，上传/更换/删除均在编辑抽屉内完成 */}
+      {/* 病情照片对比（动态插为 05）：只读展示，上传/更换/删除均在编辑抽屉内完成 */}
       {showPhotoModule && (
-        <ModuleBlock no="06" title="病情照片对比">
+        <ModuleBlock no="05" title="病情照片对比" photos>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
             {(['before', 'during', 'current'] as const).map((stage) => {
               const photo = photoByStage(stage);
@@ -860,8 +863,8 @@ export default function FollowUpSummaryCard({
         </ModuleBlock>
       )}
 
-      {/* 07 诱发因素、禁忌与日常护理 */}
-      <ModuleBlock no="07" title="诱发因素、禁忌与日常护理">
+      {/* 诱发因素、禁忌与日常护理（无照片 05 / 有照片 06） */}
+      <ModuleBlock no={noTriggers} title="诱发因素、禁忌与日常护理">
         <div style={subLabelStyle}>近期诱因</div>
         {summary.triggers.length > 0 ? (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 5 }}>
@@ -904,8 +907,8 @@ export default function FollowUpSummaryCard({
         )}
       </ModuleBlock>
 
-      {/* 08 本次复诊诉求（只读，编辑在抽屉内完成） */}
-      <ModuleBlock no="08" title="本次复诊诉求">
+      {/* 本次复诊诉求（无照片 06 / 有照片 07，只读，编辑在抽屉内完成） */}
+      <ModuleBlock no={noAppeals} title="本次复诊诉求">
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
           {draft.appeals.map((appeal) => (
             <Chip key={appeal} text={appeal} tone="teal" active />

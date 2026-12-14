@@ -156,7 +156,8 @@
       "usageSummary": "复方感冒药，缓解发热、鼻塞、咳嗽等症状。",
       "searchKeywords": ["发烧", "退烧", "发热", "止痛", "头痛", "镇痛", "感冒", "鼻塞", "复方感冒药"],
       "dietaryWarnings": ["严禁饮酒，增加肝损伤与嗜睡风险", "勿与其他含对乙酰氨基酚的退烧药/感冒药叠加", "服后可能嗜睡，避免驾车"],
-      "feverMedClass": "acetaminophen"
+      "feverMedClass": "acetaminophen",
+      "isCombo": true
     },
     {
       "id": "paracetamol",
@@ -171,7 +172,8 @@
       "usageSummary": "常用退烧止痛药，两次间隔至少4小时，24小时不超过4次。",
       "searchKeywords": ["发烧", "退烧", "发热", "止痛", "头痛", "镇痛", "对乙酰氨基酚", "儿童退烧", "扑热息痛"],
       "dietaryWarnings": ["严禁饮酒，酒精显著增加肝损伤风险", "勿与复方感冒药叠加，防对乙酰氨基酚重复过量"],
-      "feverMedClass": "acetaminophen"
+      "feverMedClass": "acetaminophen",
+      "isCombo": false
     },
     {
       "id": "nifedipine",

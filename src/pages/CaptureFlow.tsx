@@ -275,10 +275,25 @@ const VISIT_REASON_CHIPS = [
   '暂不记得（仅存购药记录）',
 ];
 
-function ReasonChips({ onPick }: { onPick: (value: string) => void }) {
+/** V5.1 P2：诊断字段专属快捷 chips（不再复用主诉/就诊原因 chips）。 */
+const DIAGNOSIS_CHIPS = [
+  '原发性高血压',
+  '2型糖尿病',
+  '急性上呼吸道感染',
+  '湿疹/皮炎',
+  '暂未明确诊断',
+];
+
+function ReasonChips({
+  onPick,
+  chips = VISIT_REASON_CHIPS,
+}: {
+  onPick: (value: string) => void;
+  chips?: string[];
+}) {
   return (
     <div className="mt-1.5 flex flex-wrap gap-1.5">
-      {VISIT_REASON_CHIPS.map((chip) => (
+      {chips.map((chip) => (
         <button
           key={chip}
           type="button"
@@ -939,7 +954,7 @@ export default function CaptureFlow({
   };
 
   return (
-    <main className="mx-auto min-h-dvh w-full max-w-[430px] px-4 pb-28 pt-2">
+    <main className="mx-auto min-h-dvh w-full max-w-[430px] px-4 pb-32 pt-2">
       <header className="flex h-11 items-center gap-1">
         <button
           type="button"
@@ -1653,6 +1668,7 @@ export default function CaptureFlow({
                   }
                 />
                 <ReasonChips
+                  chips={DIAGNOSIS_CHIPS}
                   onPick={(value) =>
                     setVisitForm((prev) => ({ ...prev, diagnosis: value }))
                   }

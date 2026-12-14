@@ -47,7 +47,7 @@ import {
   buildDeterministicSnapshot,
   computeMedStats,
 } from '../engine/snapshotBuilder';
-import { collectDietaryWarnings } from '../engine/cdssChecker';
+import { collectSeniorRedLineWarnings } from '../engine/cdssChecker';
 import type { CaptureDocType } from '../services/aiClient';
 import AiAssistantDrawer from '../components/AiAssistantDrawer';
 import KnowledgeLookupModal from '../components/KnowledgeLookupModal';
@@ -940,7 +940,10 @@ export default function PouchDetail({
     [aiOpen, member, labs, meds, symptoms],
   );
 
-  const dietaryWarnings = useMemo(() => collectDietaryWarnings(meds), [meds]);
+  const dietaryWarnings = useMemo(
+    () => collectSeniorRedLineWarnings(meds, member.allergies),
+    [meds, member.allergies],
+  );
 
   const labById = useMemo(
     () => new Map(labs.map((lab) => [lab.id, lab])),
@@ -1030,16 +1033,26 @@ export default function PouchDetail({
       setSpeakingKey(null);
       return;
     }
+    const unsupportedNotice =
+      '当前浏览器暂不支持语音朗读，请直接在页面查看红黄分级禁忌';
     if (!speechService.isSupported()) {
-      setSpeechNotice('当前浏览器不支持语音朗读');
+      setSpeechNotice(unsupportedNotice);
       return;
     }
     setSpeechNotice('');
     setSpeakingKey(key);
-    speechService.speak(text, {
+    const started = speechService.speak(text, {
       onEnd: () =>
         setSpeakingKey((current) => (current === key ? null : current)),
+      onError: () => {
+        setSpeakingKey((current) => (current === key ? null : current));
+        setSpeechNotice(unsupportedNotice);
+      },
     });
+    if (!started) {
+      setSpeakingKey(null);
+      setSpeechNotice(unsupportedNotice);
+    }
   };
 
   const medsSpeechText = `今天的用药安排：${
@@ -1090,8 +1103,20 @@ export default function PouchDetail({
           : 'bg-white text-teal-700 ring-teal-200'
       }`}
     >
-      <Volume2 size={15} />
-      {speakingKey === key ? '停止朗读' : '🔊 念给我听'}
+      {speakingKey === key ? (
+        <>
+          <span
+            aria-hidden="true"
+            className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-white"
+          />
+          ⏹ 停止朗读
+        </>
+      ) : (
+        <>
+          <Volume2 size={15} />
+          🔊 念给我听
+        </>
+      )}
     </button>
   );
 
