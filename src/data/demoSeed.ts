@@ -885,6 +885,7 @@ const DATA_TABLES = [
   db.vaccines,
   db.feverMedLogs,
   db.followUpPhotos,
+  db.medReconciliations,
 ] as const;
 
 function localDateStr(d: Date): string {
@@ -1254,6 +1255,37 @@ async function enrichV4Data(): Promise<void> {
     { id: 'seed-v4-vital-dad-bp-4', memberId: 'm_dad', measuredAt: `${localDateStr(daysFromNow(-1))}T07:35:00+08:00`, type: 'bp', value1: 142, value2: 88 },
   ];
   for (const vital of v4Vitals) await putIfAbsent(db.vitals, vital);
+
+  // V6-M2：爸爸跨源用药差异演示——历史医保购药「压氏达」（非在服），
+  // 与既有在服「络活喜」同含氨氯地平；初始 unconfirmed，由对账卡片确认。
+  await putIfAbsent(db.medications, {
+    id: 'seed-v6-med-dad-yashida',
+    memberId: 'm_dad',
+    brandName: '压氏达',
+    genericName: '苯磺酸氨氯地平片',
+    activeIngredients: ['氨氯地平'],
+    dosage: '5mg×7片',
+    frequency: '按医嘱（医保购药记录，未确认在服）',
+    scheduleType: 'regular',
+    timeSlots: [],
+    startDate: '2026-11-20',
+    course: '购药数量 2盒',
+    sourceType: 'medicare_import',
+    isActive: false,
+    checkInLogs: [],
+  });
+  await putIfAbsent(db.visits, {
+    id: 'seed-v6-visit-dad-yashida',
+    memberId: 'm_dad',
+    visitDate: '2026-11-20',
+    hospital: '社区卫生服务中心',
+    department: '',
+    chiefComplaint: '医保购药：压氏达（苯磺酸氨氯地平片）',
+    diagnosis: '医保购药记录（非诊疗诊断）',
+    attachments: [],
+    linkedLabIds: [],
+    linkedMedIds: ['seed-v6-med-dad-yashida'],
+  });
 }
 
 /** 清空全部档案数据（保留 BYOK 等设置），并阻止下次启动自动初始化。 */

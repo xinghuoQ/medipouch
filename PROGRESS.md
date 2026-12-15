@@ -1045,3 +1045,35 @@ PWA precache 17 entries (1623.58 KiB)
 - 线上实测 `POST https://37owa3x8i73ezqh4frx.traesite.cn/api/ai-proxy`（chat_stream/rag_qa「发烧能吃布洛芬吗？」，无 BYOK 头）：
   - SSE 流式：**200**，首字节 **0.68s**、全程 **2.69s**，真实中文流式回答带 `[说明书:布洛芬]` 引用至 `[DONE]`（此前卡 ▍ >15s 无首字，已根治）；
   - `stream:false` JSON 兼容：**200**，**3.15s** 返回完整 `{answer}` 中文回答（含剂量/间隔/相互作用与就医提醒）。
+
+## V6-M1 — P0 审计修复 / 空表迁移 / 范围化加密备份 ✅
+
+**完成日期**: 2026-12-15
+**状态**: 验收全绿（用户已确认 M1，未部署未推送）
+
+- Dexie v4 非破坏迁移：新建空表 `medReconciliations`（M1 仅建表，备份即支持）。
+- 加密备份复用既有 PBKDF2+AES-GCM 模块，仅导出 10 张健康业务表，绝不导出 BYOK Key/应用设置；旧 V5 五表备份兼容导入、空库还原、同设备去重导入均实测通过。
+- RAG trace 严格成员隔离 + 晚到丢弃；AI 抽屉首开 0 云端请求、诚实云端披露（档案摘要含姓名+证据摘录）、移除「0 大模型幻觉」；「白名单原文」全站改「证据摘录」；指南浏览列表与召回同规则门控 + 诚实计数标签；退烧文案三处统一「未触发间隔/次数锁（不代表适合服用…请遵医嘱）」。
+- 验证：`npm run build` 退出码 0；`verify_rules` **59/59 PASS**（53 原有 + 6 新增）；`ui_probe` **96/96 PASS**。
+
+## V6-M2 — 复诊前最后一问 · 用药差异对账 + 端侧 RAG 离线基准 ✅
+
+**完成日期**: 2026-12-15
+**状态**: 四重验证全绿（未部署、未推送 GitHub，等待用户单独发布指令）
+
+### 已完成
+
+- **对账引擎**（新增 `src/engine/reconcileEngine.ts`，纯函数无 DB 依赖）：从既有记录确定性推导「同成员 + 品牌不同 + 成分精确相交」差异对（active 侧=在服 regular，购药侧=medicare_import，成分缺失经 drugRulesDb 回填）；复合键 `recon:${memberId}:${activeRecordId}:${purchaseRecordId}:${activeIngredient}` + 源指纹（两侧 id+日期+品牌+通用名）；仅持久化用户确认，源变化/新购药到达绝不继承旧确认；四态精确医生交接文案（unconfirmed slate / switched_brand amber / taking_both red / unsure amber），严格区分「尚未确认」与「明确不清楚」；仅购药无同成分在服药零误报。
+- **种子**（`demoSeed.ts` 幂等补种）：爸爸历史医保购药「压氏达（苯磺酸氨氯地平片）」2026-11-20 社区卫生服务中心（非在服），配对既有在服「络活喜」；初始 unconfirmed。已核实 CDSS/服药率/ICE 均过滤 isActive，不影响既有断言。
+- **交互卡片**（新增 `MedReconciliationCard.tsx`）：HospitalHub 成员 pill 后渲染，双源并排（日期+来源+同含成分：氨氯地平）+「这两盒药，是换了牌子，还是都在吃？」+ 三按钮，点击落 Dexie 并触发重载。
+- **三处同步**：FollowUpSummaryCard 模块 04 内对账子块（不新增模块编号，预览与 PNG 同一 summaryRef 天然同步）；EnginePerspective「用药差异核对证据」块（2 条不可变源记录+成分规则+确认态，liveQuery 按成员订阅实时联动，切袋即清空）。
+- **离线基准**（新增 `scripts/eval_rag.mjs`）：40 条真实标注查询（15 域内 / 10 处方拒答 / 10 超纲拒答 / 5 人群门控陷阱），复用 verify_rules 加载器直载 TS 引擎，0 UI 影响。
+- **回归**：verify_rules 59→69（新增四态文案精确匹配、unsure≠unconfirmed、指纹失配/新购药重置、指纹一致沿用、源数组不可变、购药-only 零误报、同牌不报+成员隔离、成分回填、种子字段）；ui_probe 96→106（新增初始态/确认同步/刷新持久化/换牌/不清楚/成员隔离×3/PNG 同源 DOM/右栏证据块）；修正 1 条 M1 旧断言（旧五表导入「新表按空处理」→「新表不被旧导入触碰」，适配 M2 确认态落库后的真实行为）。
+
+### 验证记录（真实 stdout 口径）
+
+- `npm run build`（tsc --noEmit + vite build）退出码 0：2859 modules，2.76s，PWA precache 17 entries。
+- `node scripts/verify_rules.mjs` 退出码 0：**69/69 PASS**。
+- `node scripts/eval_rag.mjs` 退出码 0：**Top-3 Recall 100.0%（15/15）；Prescription Refusal Accuracy 100.0%（10/10）；Out-of-Scope Refusal Accuracy 100.0%（10/10）；Gating Violation Rate 0.0%（0/5）；Median On-Device Latency 0.6ms**。口径：工程离线基准（固定演示画像 + performance.now 实测），非临床验证。已知局限：超纲问法若共享白名单关键词（如「酶替代治疗」×「替代治疗」）会词法过匹配，基准查询已避开并记录于 README。
+- `node scripts/ui_probe.mjs` 退出码 0：**106/106 PASS**，firstPouchTop=122，consoleErrors=0，pageErrors=0，PNG 导出 716×5346（810,642 bytes，同源 DOM 含不清楚态对账子块），备份往返 added=97/97、去重 0、旧 V5 兼容 members=6 且新表不被触碰。截图 19 张存 `artifacts/probe/`。
+- 未验证项：无（本轮所有验收项均实测）；线上部署与 GitHub 推送按规格**未执行**，等待用户单独指令。

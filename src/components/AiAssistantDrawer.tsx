@@ -146,6 +146,9 @@ export default function AiAssistantDrawer({
   );
   const lastRequestRef = useRef<{ mode: DrawerMode; query: string } | null>(null);
   const autoStartedRef = useRef(false);
+  // V6-M1：晚到守卫——成员切换后，旧请求的增量与落盘一律丢弃
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
   const listRef = useRef<HTMLDivElement>(null);
   const modeRef = useRef(mode);
   const historyRef = useRef(history);
@@ -194,6 +197,8 @@ export default function AiAssistantDrawer({
     busyRef.current = true;
     setBusy(true);
     lastRequestRef.current = { mode: nextMode, query };
+    const requestMemberId = snapshot.member.id;
+    const isStale = () => snapshotRef.current.member.id !== requestMemberId;
 
     // ① 先跑端侧透明 RAG 管线（同步、0 网络等待），并推送共享 trace
     const rawQuery =
@@ -257,6 +262,7 @@ export default function AiAssistantDrawer({
         })),
         signal: controller.signal,
         onDelta: (delta) => {
+          if (isStale()) return;
           if (!firstDeltaSeen) {
             firstDeltaSeen = true;
             clearTimeout(firstTokenTimer);
@@ -265,41 +271,49 @@ export default function AiAssistantDrawer({
           scheduleFlush(assistantId);
         },
       });
-      flushNow(assistantId);
-      // 超时 / 空流 → 离线循证速览；用户停止保留已生成内容与召回依据
-      mapMessages((msg) =>
-        msg.id === assistantId
-          ? {
-              ...msg,
-              streaming: false,
-              offline: timedOut || bufferRef.current === '',
-            }
-          : msg,
-      );
+      if (!isStale()) {
+        flushNow(assistantId);
+        // 超时 / 空流 → 离线循证速览；用户停止保留已生成内容与召回依据
+        mapMessages((msg) =>
+          msg.id === assistantId
+            ? {
+                ...msg,
+                streaming: false,
+                offline: timedOut || bufferRef.current === '',
+              }
+            : msg,
+        );
+      }
     } catch {
-      flushNow(assistantId);
-      const stoppedByUser = controller.signal.aborted && !timedOut;
-      // ③ 429 / 无 Key / 网络 / 超时 / 空流：立即终止 loading，
-      //    渲染诚实的「离线端侧循证速览」卡（真实 acceptedHits 原文）；
-      //    用户主动停止：保留已生成内容与召回依据（空内容也保留证据卡）
-      mapMessages((msg) =>
-        msg.id === assistantId
-          ? {
-              ...msg,
-              streaming: false,
-              offline: !stoppedByUser || bufferRef.current === '',
-            }
-          : msg,
-      );
+      if (!isStale()) {
+        flushNow(assistantId);
+        const stoppedByUser = controller.signal.aborted && !timedOut;
+        // ③ 429 / 无 Key / 网络 / 超时 / 空流：立即终止 loading，
+        //    渲染诚实的「离线端侧循证速览」卡（真实 acceptedHits 原文）；
+        //    用户主动停止：保留已生成内容与召回依据（空内容也保留证据卡）
+        mapMessages((msg) =>
+          msg.id === assistantId
+            ? {
+                ...msg,
+                streaming: false,
+                offline: !stoppedByUser || bufferRef.current === '',
+              }
+            : msg,
+        );
+      }
     } finally {
       clearTimeout(firstTokenTimer);
-      busyRef.current = false;
-      setBusy(false);
-      abortRef.current = null;
+      // 成员已切换且新请求在途 → 不重置新请求的 busy/abort 状态
+      if (!isStale() || abortRef.current === controller) {
+        busyRef.current = false;
+        setBusy(false);
+        abortRef.current = null;
+      }
     }
   };
 
-  // 打开抽屉：有历史 → 原样恢复（不重新生成）；无历史才自动开始一次
+  // V6-M1：首开 0 云端请求——解读由用户点击「开始解读」显式触发；
+  // initialQuestion 为用户在指南库显式点击「问 AI」，保留自动提问
   useEffect(() => {
     if (autoStartedRef.current) return;
     autoStartedRef.current = true;
@@ -310,11 +324,16 @@ export default function AiAssistantDrawer({
       if (lastUser?.text !== initialQuestion) {
         void startStream('qa', initialQuestion);
       }
-    } else if (initial.history.explain.length === 0) {
-      void startStream('explain', '请解读当前档案袋');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // V6-M1：成员切换 → 立即中止在途云端请求（晚到增量由 isStale 丢弃）
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, [snapshot.member.id]);
 
   // 非流式期间即时持久化；流式结束后（busy=false）也会触发一次完整落盘
   useEffect(() => {
@@ -397,7 +416,7 @@ export default function AiAssistantDrawer({
         </p>
         <p className="mt-0.5 text-teal-600">
           最高分 {trace.topScore.toFixed(2)} / 阈值 {trace.threshold.toFixed(2)}{' '}
-          · 0 数据出域
+          · 本步在本机完成
         </p>
       </div>
     </details>
@@ -458,7 +477,7 @@ export default function AiAssistantDrawer({
     </button>
   );
 
-  /** 诚实离线兜底卡：真实 acceptedHits 白名单原文 + 可点击引用徽章。 */
+  /** 诚实离线兜底卡：真实 acceptedHits 证据摘录 + 可点击引用徽章。 */
   const renderOfflineCard = (msg: DrawerMessage) => (
     <div
       data-offline-card
@@ -466,7 +485,7 @@ export default function AiAssistantDrawer({
     >
       <p className="flex items-start gap-1.5 text-sm font-semibold leading-5 text-amber-800">
         <WifiOff size={15} className="mt-0.5 shrink-0" />
-        离线端侧循证速览（基于命中白名单原文，未调用云端大模型）
+        离线端侧循证速览（基于命中证据摘录，未调用云端大模型）
       </p>
       <div className="mt-2 space-y-2">
         {msg.trace && msg.trace.acceptedHits.length > 0 ? (
@@ -490,7 +509,7 @@ export default function AiAssistantDrawer({
         )}
       </div>
       <p className="mt-2 text-[10px] leading-4 text-amber-600">
-        当前为端侧白名单原文速览，未调用云端模型；配置 API Key 可解锁实时生成
+        当前为端侧证据摘录速览，未调用云端模型；配置 API Key 可解锁实时生成
       </p>
       <button
         type="button"
@@ -740,6 +759,9 @@ export default function AiAssistantDrawer({
           <p className="mt-0.5 truncate text-[10px] text-slate-400">
             仅作健康信息整理与科普，不构成临床诊断或处方建议
           </p>
+          <p data-ai-disclosure className="mt-0.5 text-[10px] leading-4 text-slate-400">
+            端侧检索与处方拦截在本机完成；发起云端解读/问答时将发送当前档案摘要（含姓名）与命中证据摘录
+          </p>
           <div className="mt-2 grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
             {(
               [
@@ -904,7 +926,7 @@ export default function AiAssistantDrawer({
               </div>
               <p className="mt-2 text-sm leading-6 text-slate-700">{evidenceHit.excerpt}</p>
               <p className="mt-2 text-[10px] text-slate-400">
-                以上为端侧白名单原文，未经云端模型改写
+                以上为端侧证据摘录，未经云端模型改写
               </p>
             </div>
           </div>

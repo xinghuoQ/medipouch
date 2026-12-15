@@ -1,8 +1,14 @@
+import type { EntityTable } from 'dexie';
 import { db } from '../db/dexieDb';
 import type {
+  FeverMedLog,
+  FollowUpPhoto,
   LabRecord,
   MedicationRecord,
+  MedReconciliationRecord,
   MemberPouch,
+  SymptomRecord,
+  VaccineRecord,
   VisitRecord,
   VitalRecord,
 } from '../types';
@@ -13,12 +19,18 @@ const PBKDF2_ITERATIONS = 150_000;
 const SALT_BYTES = 16;
 const IV_BYTES = 12;
 
+/** V6-M1：备份覆盖全部 10 张健康数据表；旧版 5 表备份导入时新表按空处理（向后兼容）。 */
 export interface BackupBundle {
   members: MemberPouch[];
   visits: VisitRecord[];
   labRecords: LabRecord[];
   medications: MedicationRecord[];
   vitals: VitalRecord[];
+  symptoms: SymptomRecord[];
+  vaccines: VaccineRecord[];
+  feverMedLogs: FeverMedLog[];
+  followUpPhotos: FollowUpPhoto[];
+  medReconciliations: MedReconciliationRecord[];
 }
 
 interface BackupEnvelope {
@@ -98,11 +110,28 @@ async function collectBundle(memberId?: string): Promise<BackupBundle> {
   if (memberId) {
     const member = await db.members.get(memberId);
     if (!member) throw new Error('未找到要备份的档案袋');
-    const [visits, labRecords, medications, vitals] = await Promise.all([
-      db.visits.where('memberId').equals(memberId).toArray(),
-      db.labRecords.where('memberId').equals(memberId).toArray(),
-      db.medications.where('memberId').equals(memberId).toArray(),
-      db.vitals.where('memberId').equals(memberId).toArray(),
+    const byMember = <T extends { id: string }>(table: EntityTable<T, 'id'>) =>
+      table.where('memberId').equals(memberId).toArray();
+    const [
+      visits,
+      labRecords,
+      medications,
+      vitals,
+      symptoms,
+      vaccines,
+      feverMedLogs,
+      followUpPhotos,
+      medReconciliations,
+    ] = await Promise.all([
+      byMember<VisitRecord>(db.visits),
+      byMember<LabRecord>(db.labRecords),
+      byMember<MedicationRecord>(db.medications),
+      byMember<VitalRecord>(db.vitals),
+      byMember<SymptomRecord>(db.symptoms),
+      byMember<VaccineRecord>(db.vaccines),
+      byMember<FeverMedLog>(db.feverMedLogs),
+      byMember<FollowUpPhoto>(db.followUpPhotos),
+      byMember<MedReconciliationRecord>(db.medReconciliations),
     ]);
     return {
       members: [member],
@@ -110,17 +139,49 @@ async function collectBundle(memberId?: string): Promise<BackupBundle> {
       labRecords,
       medications,
       vitals,
+      symptoms,
+      vaccines,
+      feverMedLogs,
+      followUpPhotos,
+      medReconciliations,
     };
   }
 
-  const [members, visits, labRecords, medications, vitals] = await Promise.all([
+  const [
+    members,
+    visits,
+    labRecords,
+    medications,
+    vitals,
+    symptoms,
+    vaccines,
+    feverMedLogs,
+    followUpPhotos,
+    medReconciliations,
+  ] = await Promise.all([
     db.members.toArray(),
     db.visits.toArray(),
     db.labRecords.toArray(),
     db.medications.toArray(),
     db.vitals.toArray(),
+    db.symptoms.toArray(),
+    db.vaccines.toArray(),
+    db.feverMedLogs.toArray(),
+    db.followUpPhotos.toArray(),
+    db.medReconciliations.toArray(),
   ]);
-  return { members, visits, labRecords, medications, vitals };
+  return {
+    members,
+    visits,
+    labRecords,
+    medications,
+    vitals,
+    symptoms,
+    vaccines,
+    feverMedLogs,
+    followUpPhotos,
+    medReconciliations,
+  };
 }
 
 async function encryptBundle(
@@ -160,7 +221,7 @@ async function encryptBundle(
   return JSON.stringify(envelope, null, 2);
 }
 
-/** 导出单个档案袋（成员 + 全部关联就诊/化验/用药/体征）。 */
+/** 导出单个档案袋（成员 + 全部 10 张健康数据表的关联记录）。 */
 export async function exportSinglePouchBackup(
   memberId: string,
   passphrase: string,
@@ -221,6 +282,11 @@ function readBundle(value: unknown): BackupBundle {
     labRecords?: unknown;
     medications?: unknown;
     vitals?: unknown;
+    symptoms?: unknown;
+    vaccines?: unknown;
+    feverMedLogs?: unknown;
+    followUpPhotos?: unknown;
+    medReconciliations?: unknown;
   };
   const members = filterRows<MemberPouch>(source.members).filter(
     (member) =>
@@ -240,6 +306,14 @@ function readBundle(value: unknown): BackupBundle {
     labRecords: byMember<LabRecord>(source.labRecords),
     medications: byMember<MedicationRecord>(source.medications),
     vitals: byMember<VitalRecord>(source.vitals),
+    // 旧版备份无以下字段 → filterRows 对 undefined 返回 []，天然兼容
+    symptoms: byMember<SymptomRecord>(source.symptoms),
+    vaccines: byMember<VaccineRecord>(source.vaccines),
+    feverMedLogs: byMember<FeverMedLog>(source.feverMedLogs),
+    followUpPhotos: byMember<FollowUpPhoto>(source.followUpPhotos),
+    medReconciliations: byMember<MedReconciliationRecord>(
+      source.medReconciliations,
+    ),
   };
 }
 
@@ -296,7 +370,18 @@ export async function importBackup(
 
   return db.transaction(
     'rw',
-    [db.members, db.visits, db.labRecords, db.medications, db.vitals],
+    [
+      db.members,
+      db.visits,
+      db.labRecords,
+      db.medications,
+      db.vitals,
+      db.symptoms,
+      db.vaccines,
+      db.feverMedLogs,
+      db.followUpPhotos,
+      db.medReconciliations,
+    ],
     async () => {
       const members = await mergeRows(
         bundle.members,
@@ -323,21 +408,48 @@ export async function importBackup(
         (ids) => db.vitals.bulkGet(ids),
         (items) => db.vitals.bulkAdd(items),
       );
+      const symptoms = await mergeRows(
+        bundle.symptoms,
+        (ids) => db.symptoms.bulkGet(ids),
+        (items) => db.symptoms.bulkAdd(items),
+      );
+      const vaccines = await mergeRows(
+        bundle.vaccines,
+        (ids) => db.vaccines.bulkGet(ids),
+        (items) => db.vaccines.bulkAdd(items),
+      );
+      const feverMedLogs = await mergeRows(
+        bundle.feverMedLogs,
+        (ids) => db.feverMedLogs.bulkGet(ids),
+        (items) => db.feverMedLogs.bulkAdd(items),
+      );
+      const followUpPhotos = await mergeRows(
+        bundle.followUpPhotos,
+        (ids) => db.followUpPhotos.bulkGet(ids),
+        (items) => db.followUpPhotos.bulkAdd(items),
+      );
+      const medReconciliations = await mergeRows(
+        bundle.medReconciliations,
+        (ids) => db.medReconciliations.bulkGet(ids),
+        (items) => db.medReconciliations.bulkAdd(items),
+      );
+      const parts = [
+        members,
+        visits,
+        labRecords,
+        medications,
+        vitals,
+        symptoms,
+        vaccines,
+        feverMedLogs,
+        followUpPhotos,
+        medReconciliations,
+      ];
       return {
         scope: envelope.scope,
         createdAt: envelope.createdAt,
-        added:
-          members.added +
-          visits.added +
-          labRecords.added +
-          medications.added +
-          vitals.added,
-        skipped:
-          members.skipped +
-          visits.skipped +
-          labRecords.skipped +
-          medications.skipped +
-          vitals.skipped,
+        added: parts.reduce((sum, part) => sum + part.added, 0),
+        skipped: parts.reduce((sum, part) => sum + part.skipped, 0),
       };
     },
   );

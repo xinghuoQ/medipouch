@@ -9,6 +9,8 @@ import {
 import { toPng } from 'html-to-image';
 import IceCardOverlay from '../components/IceCardOverlay';
 import FollowUpSummaryCard from '../components/FollowUpSummaryCard';
+import MedReconciliationCard from '../components/MedReconciliationCard';
+import { deriveMedDiscrepancies } from '../engine/reconcileEngine';
 import FollowUpEditDrawer, {
   EMPTY_FOLLOW_UP_DRAFT,
   type FollowUpEditDraft,
@@ -24,6 +26,7 @@ import type {
   FollowUpScene,
   LabRecord,
   MedicationRecord,
+  MedReconciliationRecord,
   MemberPouch,
   SymptomRecord,
   VaccineRecord,
@@ -72,6 +75,7 @@ export default function HospitalHub({
   const [photos, setPhotos] = useState<FollowUpPhoto[]>([]);
   const [feverLogs, setFeverLogs] = useState<FeverMedLog[]>([]);
   const [vaccines, setVaccines] = useState<VaccineRecord[]>([]);
+  const [reconRecords, setReconRecords] = useState<MedReconciliationRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [dataVersion, setDataVersion] = useState(0);
   const [draft, setDraft] = useState<FollowUpEditDraft>(EMPTY_FOLLOW_UP_DRAFT);
@@ -115,6 +119,15 @@ export default function HospitalHub({
     ? resolveDefaultScene(new Date().getFullYear() - member.birthYear)
     : 'general';
 
+  // V6-M2：确定性推导用药差异对（只读原始记录，确认态来自 medReconciliations）
+  const reconPairs = useMemo(
+    () =>
+      member
+        ? deriveMedDiscrepancies(meds, visits, reconRecords, member.id)
+        : [],
+    [member, meds, visits, reconRecords],
+  );
+
   // 成员切换：编辑草稿与抽屉状态复位
   useEffect(() => {
     setDraft(EMPTY_FOLLOW_UP_DRAFT);
@@ -131,6 +144,7 @@ export default function HospitalHub({
       setPhotos([]);
       setFeverLogs([]);
       setVaccines([]);
+      setReconRecords([]);
       setLoading(false);
       return;
     }
@@ -145,6 +159,7 @@ export default function HospitalHub({
         photoList,
         feverLogList,
         vaccineList,
+        reconList,
       ] = await Promise.all([
         db.labRecords.where('memberId').equals(memberId).toArray(),
         db.medications.where('memberId').equals(memberId).toArray(),
@@ -153,6 +168,7 @@ export default function HospitalHub({
         db.followUpPhotos.where('memberId').equals(memberId).toArray(),
         db.feverMedLogs.where('memberId').equals(memberId).toArray(),
         db.vaccines.where('memberId').equals(memberId).toArray(),
+        db.medReconciliations.where('memberId').equals(memberId).toArray(),
       ]);
       if (cancelled) return;
       setLabs(labList);
@@ -162,6 +178,7 @@ export default function HospitalHub({
       setPhotos(photoList);
       setFeverLogs(feverLogList);
       setVaccines(vaccineList);
+      setReconRecords(reconList);
       setLoading(false);
     })();
     return () => {
@@ -252,6 +269,13 @@ export default function HospitalHub({
             </div>
           </div>
 
+          {member && !loading && reconPairs.length > 0 && (
+            <MedReconciliationCard
+              pairs={reconPairs}
+              onConfirmed={() => setDataVersion((version) => version + 1)}
+            />
+          )}
+
           {member ? (
             <section className="mt-2">
               <div className="flex items-end justify-between gap-2">
@@ -319,6 +343,7 @@ export default function HospitalHub({
                     feverLogs={feverLogs}
                     vaccines={vaccines}
                     scene={scene}
+                    reconciliations={reconPairs}
                     exporting={exporting}
                     exportRef={summaryRef}
                     draft={draft}

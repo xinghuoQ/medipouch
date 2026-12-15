@@ -1,6 +1,7 @@
 /**
- * V5.1 验收脚本：53 条临床边界断言，直接加载 src/engine/*.ts（Node >= 23.6 原生类型剥离）。
- * 运行：node scripts/verify_rules.mjs   DoD：退出码 0 且打印 53/53 PASS
+ * V6-M2 验收脚本：69 条断言（原 53 条临床边界 + M1 新增 6 条 + M2 新增 10 条对账引擎用例），
+ * 直接加载 src/engine/*.ts（Node >= 23.6 原生类型剥离）。
+ * 运行：node scripts/verify_rules.mjs   DoD：退出码 0 且打印 69/69 PASS
  */
 import { registerHooks } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -47,9 +48,22 @@ const { redactPii } = await import('../src/engine/pdfReportParser.ts');
 const { buildDeterministicSnapshot, computeMedStats, buildFollowUpSummary, resolveDefaultScene } = await import(
   '../src/engine/snapshotBuilder.ts'
 );
-const { runTransparentRagPipeline, resolveRagCitation } = await import('../src/engine/ragEngine.ts');
+const {
+  runTransparentRagPipeline,
+  resolveRagCitation,
+  publishRagTrace,
+  subscribeRagTraceForMember,
+  isGuidelineEligibleForMember,
+  memberHasAscvd,
+} = await import('../src/engine/ragEngine.ts');
+const guidelineDb = (await import('../src/data/guidelineRagDb.json')).default;
+const {
+  deriveMedDiscrepancies,
+  buildReconciliationHandover,
+  buildSourceFingerprint,
+} = await import('../src/engine/reconcileEngine.ts');
 
-const TOTAL = 53;
+const TOTAL = 69;
 let passed = 0;
 let failed = 0;
 function check(no, name, cond, detail = '') {
@@ -436,6 +450,146 @@ check(53, '奶奶双抗 DDI（阿司匹林+氯吡格雷）进入长辈红线 cri
   const lastCritical = items.map((w) => w.severity).lastIndexOf('critical');
   return Boolean(ddi) && ddi.drugNames.includes('拜阿司匹灵') && ddi.drugNames.includes('波立维')
     && (firstCaution === -1 || lastCritical < firstCaution);
+})());
+
+// ---------- V6-M1：trace 成员隔离 / 晚到丢弃 / 浏览门控与召回同规则 ----------
+const babySnapshotM1 = buildDeterministicSnapshot(baby, [], [], NOW);
+const dadTraceM1 = runTransparentRagPipeline('在家怎么正确量血压', dadRagSnapshot);
+const babyTraceM1 = runTransparentRagPipeline('宝宝发烧怎么选退烧药', babySnapshotM1);
+check(54, 'subscribeRagTraceForMember：他成员 trace 不投递，本成员 trace 正常投递', (() => {
+  const received = [];
+  const unsubscribe = subscribeRagTraceForMember('m_dad', (t) => received.push(t));
+  publishRagTrace(babyTraceM1);
+  const afterOther = received.length;
+  publishRagTrace(dadTraceM1);
+  unsubscribe();
+  return afterOther === 0 && received.length === 1 && received[0].memberId === 'm_dad';
+})());
+check(55, '成员切换（退订）后晚到的旧成员 trace 一律丢弃', (() => {
+  const received = [];
+  const unsubscribe = subscribeRagTraceForMember('m_dad', (t) => received.push(t));
+  unsubscribe(); // 模拟右栏已切到宝宝
+  publishRagTrace(dadTraceM1); // 爸爸侧晚到发布
+  return received.length === 0;
+})());
+check(56, 'memberHasAscvd：奶奶慢病/手术史 true；爸爸 false；仅手术史含支架也 true', (() => {
+  return memberHasAscvd(grandma.chronicConditions, grandma.surgeries) === true
+    && memberHasAscvd(dad.chronicConditions, dad.surgeries) === false
+    && memberHasAscvd([], ['2021年 冠状动脉支架植入术']) === true;
+})());
+const snippetById = (id) => guidelineDb.snippets.find((s) => s.id === id);
+check(57, '奶奶（78 岁·ASCVD）浏览门控：排儿科 G046 与一级预防 G063，保留老年 G004', (() => {
+  const hasAscvd = memberHasAscvd(grandma.chronicConditions, grandma.surgeries);
+  return isGuidelineEligibleForMember(snippetById('G046'), 78, hasAscvd) === false
+    && isGuidelineEligibleForMember(snippetById('G063'), 78, hasAscvd) === false
+    && isGuidelineEligibleForMember(snippetById('G004'), 78, hasAscvd) === true;
+})());
+check(58, '宝宝（6 岁）浏览门控：排成人限定 G004/G063，保留儿科 G046', (() => {
+  return isGuidelineEligibleForMember(snippetById('G004'), 6, false) === false
+    && isGuidelineEligibleForMember(snippetById('G063'), 6, false) === false
+    && isGuidelineEligibleForMember(snippetById('G046'), 6, false) === true;
+})());
+check(59, '爸爸（62 岁·无 ASCVD）G063 可召回：门控函数与 RAG 召回行为一致', (() => {
+  const hasAscvd = memberHasAscvd(dad.chronicConditions, dad.surgeries);
+  const eligible = isGuidelineEligibleForMember(snippetById('G063'), 62, hasAscvd);
+  const trace = runTransparentRagPipeline('阿司匹林一级预防的适用人群', dadRagSnapshot);
+  return eligible === true && trace.acceptedHits.some((h) => h.id === 'G063');
+})());
+
+// ---------- V6-M2：用药差异对账引擎（四态 / 指纹 / 不可变 / 零误报 / 种子） ----------
+const yashida = mkMed({
+  id: 'seed-v6-med-dad-yashida', brandName: '压氏达', genericName: '苯磺酸氨氯地平片',
+  activeIngredients: ['氨氯地平'], sourceType: 'medicare_import', isActive: false,
+  timeSlots: [], startDate: '2026-11-20', dosage: '5mg×7片', course: '购药数量 2盒',
+});
+const reconVisits = [
+  { id: 'v_dad_1', memberId: 'm_dad', visitDate: '2026-05-20', hospital: '市第二人民医院', department: '心内科', chiefComplaint: '血压复诊', diagnosis: '高血压', attachments: [], linkedLabIds: [], linkedMedIds: ['med_dad_amlodipine'] },
+  { id: 'seed-v6-visit-dad-yashida', memberId: 'm_dad', visitDate: '2026-11-20', hospital: '社区卫生服务中心', department: '', chiefComplaint: '医保购药：压氏达', diagnosis: '', attachments: [], linkedLabIds: [], linkedMedIds: ['seed-v6-med-dad-yashida'] },
+];
+const reconMeds = [amlodipine, yashida];
+const basePairs = deriveMedDiscrepancies(reconMeds, reconVisits, [], 'm_dad');
+const reconFp = buildSourceFingerprint(amlodipine, yashida);
+const mkRecon = (status, over = {}) => ({
+  id: basePairs[0].id, memberId: 'm_dad', activeRecordId: 'med_dad_amlodipine',
+  purchaseRecordId: 'seed-v6-med-dad-yashida', activeIngredient: '氨氯地平',
+  sourceFingerprint: reconFp, status, updatedAt: NOW_ISO, ...over,
+});
+
+check(60, '爸爸络活喜×压氏达推导 1 对：复合键/成分/双源标签（档案在服·心内科 / 医保购药·社区）', (() => {
+  return basePairs.length === 1
+    && basePairs[0].id === 'recon:m_dad:med_dad_amlodipine:seed-v6-med-dad-yashida:氨氯地平'
+    && basePairs[0].status === 'unconfirmed'
+    && basePairs[0].active.sourceLabel === '档案在服 · 市第二人民医院心内科'
+    && basePairs[0].purchase.sourceLabel === '医保购药记录 · 社区卫生服务中心'
+    && basePairs[0].active.recordedDate === '2024-01-10'
+    && basePairs[0].purchase.recordedDate === '2026-11-20';
+})());
+check(61, '四态交接文案精确匹配（徽章/色调/医生语句，slate/amber/red/amber）', (() => {
+  const expect = {
+    unconfirmed: ['待复诊前确认', 'slate', '发现「档案在服：络活喜」与「购药记录：压氏达」同含氨氯地平，家属尚未确认当前实际服药情况，请医生核实（买过不等于在吃）。'],
+    switched_brand: ['家属自述换牌 · 待医生核对', 'amber', '家属自述已由「络活喜」换牌服用「压氏达」（同含氨氯地平）；原始记录未删除、未改医嘱，待医生核对。'],
+    taking_both: ['自述同服 · 疑似重复成分 · 优先核对', 'red', '⚠️ 家属自述同时服用「络活喜」与「压氏达」（同含氨氯地平），疑似重复成分叠加，请本次复诊优先核对。'],
+    unsure: ['家属自述不清楚 · 当前服用待确认', 'amber', '家属明确表示不清楚当前是否同服「络活喜」与「压氏达」（同含氨氯地平），原样带入诊室供医生核实。'],
+  };
+  return Object.entries(expect).every(([status, [badge, tone, line]]) => {
+    const out = buildReconciliationHandover({ ...basePairs[0], status });
+    return out.badgeText === badge && out.badgeTone === tone && out.summaryLine === line;
+  });
+})());
+check(62, 'unconfirmed（未操作）≠ unsure（明确不清楚）：无确认记录默认 unconfirmed，unsure 记录沿用', (() => {
+  const untouched = deriveMedDiscrepancies(reconMeds, reconVisits, [], 'm_dad')[0];
+  const unsure = deriveMedDiscrepancies(reconMeds, reconVisits, [mkRecon('unsure')], 'm_dad')[0];
+  return untouched.status === 'unconfirmed'
+    && buildReconciliationHandover(untouched).summaryLine.includes('家属尚未确认')
+    && unsure.status === 'unsure'
+    && buildReconciliationHandover(unsure).summaryLine.includes('家属明确表示不清楚');
+})());
+check(63, '同键且指纹一致 → 沿用 taking_both 确认（含 updatedAt）', (() => {
+  const pair = deriveMedDiscrepancies(reconMeds, reconVisits, [mkRecon('taking_both')], 'm_dad')[0];
+  return pair.status === 'taking_both' && pair.updatedAt === NOW_ISO;
+})());
+check(64, '指纹失配或新购药记录到达 → 重置 unconfirmed，绝不继承旧确认', (() => {
+  const staleFp = deriveMedDiscrepancies(reconMeds, reconVisits, [mkRecon('taking_both', { sourceFingerprint: 'stale|fingerprint' })], 'm_dad')[0];
+  const newPurchase = { ...yashida, id: 'purchase_new_arrival' };
+  const newPair = deriveMedDiscrepancies([amlodipine, newPurchase], reconVisits, [mkRecon('taking_both')], 'm_dad')[0];
+  const dateChanged = deriveMedDiscrepancies([amlodipine, { ...yashida, startDate: '2026-12-01' }], reconVisits, [mkRecon('switched_brand')], 'm_dad')[0];
+  return staleFp.status === 'unconfirmed'
+    && newPair.id !== basePairs[0].id && newPair.status === 'unconfirmed'
+    && dateChanged.status === 'unconfirmed';
+})());
+check(65, '推导全程不可变：medications/visits/confirmations 原数组深度不变', (() => {
+  const before = JSON.stringify([reconMeds, reconVisits]);
+  const confs = [mkRecon('taking_both')];
+  const confBefore = JSON.stringify(confs);
+  deriveMedDiscrepancies(reconMeds, reconVisits, confs, 'm_dad');
+  return JSON.stringify([reconMeds, reconVisits]) === before && JSON.stringify(confs) === confBefore;
+})());
+check(66, '仅购药记录无同成分在服药 → 零误报（含不同成分购药）', (() => {
+  const purchaseOnly = deriveMedDiscrepancies([yashida], reconVisits, [], 'm_dad');
+  const metforminPurchase = mkMed({ id: 'p_metf', brandName: '格华止', genericName: '盐酸二甲双胍片', activeIngredients: ['二甲双胍'], sourceType: 'medicare_import', isActive: false, timeSlots: [] });
+  const crossIngredient = deriveMedDiscrepancies([amlodipine, metforminPurchase], reconVisits, [], 'm_dad');
+  return purchaseOnly.length === 0 && crossIngredient.length === 0;
+})());
+check(67, '同品牌名（络活喜×络活喜）不报差异；他成员记录不串扰', (() => {
+  const sameBrand = deriveMedDiscrepancies([amlodipine, { ...yashida, brandName: '络活喜' }], reconVisits, [], 'm_dad');
+  const otherMember = deriveMedDiscrepancies(reconMeds, reconVisits, [], 'm_mom');
+  return sameBrand.length === 0 && otherMember.length === 0;
+})());
+check(68, '成分字段缺失时经 drugRulesDb 按通用名/商品名回填仍精确相交', (() => {
+  const noIngActive = { ...amlodipine, activeIngredients: [] };
+  const noIngPurchase = { ...yashida, activeIngredients: [] };
+  const pairs = deriveMedDiscrepancies([noIngActive, noIngPurchase], reconVisits, [], 'm_dad');
+  return pairs.length === 1 && pairs[0].activeIngredient === '氨氯地平';
+})());
+check(69, 'demoSeed 爸爸压氏达种子：medicare_import/非在服/2026-11-20/社区就诊 linkedMedIds 幂等补种', (() => {
+  const seedSrc = readFileSync(fileURLToPath(new URL('../src/data/demoSeed.ts', import.meta.url)), 'utf8');
+  const block = seedSrc.match(/id: 'seed-v6-med-dad-yashida'[\s\S]*?\}\);/)?.[0] ?? '';
+  return block.includes("brandName: '压氏达'")
+    && block.includes("sourceType: 'medicare_import'")
+    && block.includes('isActive: false')
+    && block.includes("startDate: '2026-11-20'")
+    && seedSrc.includes("linkedMedIds: ['seed-v6-med-dad-yashida']")
+    && seedSrc.includes("hospital: '社区卫生服务中心'");
 })());
 
 console.log('----------------------------------------');

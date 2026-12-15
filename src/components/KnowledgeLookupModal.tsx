@@ -23,6 +23,8 @@ import {
   type GuidelineSnippet,
 } from '../engine/ragRetriever';
 import {
+  isGuidelineEligibleForMember,
+  memberHasAscvd,
   publishRagTrace,
   runTransparentRagPipeline,
   type RagPipelineTrace,
@@ -221,10 +223,15 @@ export default function KnowledgeLookupModal({
   const filteredSnippets = useMemo(() => {
     const member = members.find((m) => m.id === memberId);
     const memberAge = member ? new Date().getFullYear() - member.birthYear : null;
+    // V6-M1：浏览列表与召回共用同一门控（年龄组/儿科限定/ASCVD 一级预防）
+    const hasAscvd = member
+      ? memberHasAscvd(member.chronicConditions, member.surgeries ?? [])
+      : false;
     const base = allSnippets.filter(
       (snippet) =>
         (guideGroup === 'all' || snippet.targetGroups.includes(guideGroup)) &&
-        !(memberAge != null && memberAge >= 14 && snippet.population === 'pediatric') &&
+        (memberAge == null ||
+          isGuidelineEligibleForMember(snippet, memberAge, hasAscvd)) &&
         matchesSnippet(snippet, guideQuery),
     );
     if (!memberGuidelineHits || memberGuidelineHits.size === 0) return base;
@@ -804,8 +811,8 @@ export default function KnowledgeLookupModal({
                   {checkError}
                 </p>
               )}
-              <p className="text-[11px] text-slate-400">
-                当前适用 {filteredSnippets.length} 条 / 全库{' '}
+              <p data-guide-count className="text-[11px] text-slate-400">
+                按当前规则筛选 {filteredSnippets.length} 条 / 全库{' '}
                 {guidelineDb.snippets.length} 条白名单指南 · 点开看全文与出处
               </p>
               {filteredSnippets.length === 0 ? (

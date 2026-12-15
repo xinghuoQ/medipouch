@@ -330,7 +330,7 @@ export function PediatricPanel({ member }: { member: MemberPouch }) {
                     ? '24 小时次数已满，今日禁止再服'
                     : status.blockReason === 'cooldown'
                       ? `冷却中：还需等待 ${fmtMinutes(status.remainingCooldownMinutes)}`
-                      : '现在可以按医嘱服用'}
+                      : '未触发间隔/次数锁（不代表适合服用，不建议自行交替用药，请遵医嘱）'}
                 </p>
                 {status.lastTakenAt && (
                   <p className="mt-0.5 text-[10px] text-slate-400">

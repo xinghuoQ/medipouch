@@ -21,12 +21,23 @@ import {
 import {
   getLatestRagTrace,
   subscribeRagEvidenceFocus,
-  subscribeRagTrace,
+  subscribeRagTraceForMember,
   type RagPipelineTrace,
   type RagTraceHit,
 } from '../engine/ragEngine';
+import { liveQuery } from 'dexie';
 import { db } from '../db/dexieDb';
-import type { LabRecord, MedicationRecord, MemberPouch } from '../types';
+import {
+  buildReconciliationHandover,
+  deriveMedDiscrepancies,
+} from '../engine/reconcileEngine';
+import type {
+  LabRecord,
+  MedicationRecord,
+  MedReconciliationRecord,
+  MemberPouch,
+  VisitRecord,
+} from '../types';
 
 interface EnginePerspectiveProps {
   member: MemberPouch | null;
@@ -67,27 +78,53 @@ export default function EnginePerspective({
   const [collapsed, setCollapsed] = useState(false);
   const [labs, setLabs] = useState<LabRecord[]>([]);
   const [meds, setMeds] = useState<MedicationRecord[]>([]);
+  const [visits, setVisits] = useState<VisitRecord[]>([]);
+  const [reconRecords, setReconRecords] = useState<MedReconciliationRecord[]>([]);
 
   useEffect(() => {
     if (!member) {
       setLabs([]);
       setMeds([]);
+      setVisits([]);
+      setReconRecords([]);
       return;
     }
     let cancelled = false;
     (async () => {
-      const [labList, medList] = await Promise.all([
+      const [labList, medList, visitList] = await Promise.all([
         db.labRecords.where('memberId').equals(member.id).toArray(),
         db.medications.where('memberId').equals(member.id).toArray(),
+        db.visits.where('memberId').equals(member.id).toArray(),
       ]);
       if (cancelled) return;
       setLabs(labList);
       setMeds(medList);
+      setVisits(visitList);
     })();
     return () => {
       cancelled = true;
     };
   }, [member]);
+
+  // V6-M2：对账确认实时联动（liveQuery 按成员订阅，切袋即重建，天然成员隔离）
+  useEffect(() => {
+    if (!member) return;
+    const subscription = liveQuery(() =>
+      db.medReconciliations.where('memberId').equals(member.id).toArray(),
+    ).subscribe({
+      next: (records) => setReconRecords(records),
+      error: () => setReconRecords([]),
+    });
+    return () => subscription.unsubscribe();
+  }, [member]);
+
+  const reconPairs = useMemo(
+    () =>
+      member
+        ? deriveMedDiscrepancies(meds, visits, reconRecords, member.id)
+        : [],
+    [member, meds, visits, reconRecords],
+  );
 
   const snapshot = useMemo(
     () => (member ? buildDeterministicSnapshot(member, labs, meds) : null),
@@ -111,16 +148,25 @@ export default function EnginePerspective({
   );
 
   // V5-M3：订阅共享 RAG trace，左侧提问/成员画像召回 → 右栏三步追踪器实时联动
-  const [liveTrace, setLiveTrace] = useState<RagPipelineTrace | null>(() =>
-    getLatestRagTrace(),
-  );
+  // V6-M1：按当前成员隔离——切袋即清空，其他成员（含晚到）的 trace 一律丢弃
+  const [liveTrace, setLiveTrace] = useState<RagPipelineTrace | null>(null);
   const [focusedHitId, setFocusedHitId] = useState<string | null>(null);
   const [expandedIds, setExpandedIds] = useState<string[]>([]);
   const [pinnedHit, setPinnedHit] = useState<RagTraceHit | null>(null);
   const ragSectionRef = useRef<HTMLElement | null>(null);
   const focusTimerRef = useRef<number | null>(null);
+  const memberIdRef = useRef<string | null>(null);
 
-  useEffect(() => subscribeRagTrace(setLiveTrace), []);
+  useEffect(() => {
+    memberIdRef.current = member?.id ?? null;
+    if (!member) {
+      setLiveTrace(null);
+      return;
+    }
+    const latest = getLatestRagTrace();
+    setLiveTrace(latest?.memberId === member.id ? latest : null);
+    return subscribeRagTraceForMember(member.id, setLiveTrace);
+  }, [member]);
 
   // 新一轮检索 → 移除上一轮兜底置顶的证据卡
   useEffect(() => {
@@ -131,7 +177,7 @@ export default function EnginePerspective({
     () =>
       subscribeRagEvidenceFocus((hitId, hit) => {
         setFocusedHitId(hitId);
-        // P0-3：聚焦即自动展开该证据卡的白名单原文
+        // P0-3：聚焦即自动展开该证据卡的证据摘录
         setExpandedIds((prev) =>
           prev.includes(hitId) ? prev : [...prev, hitId],
         );
@@ -145,7 +191,10 @@ export default function EnginePerspective({
           scrollToCard();
         } else {
           // 引用不在当前 acceptedHits（被过滤/白名单兜底）→ 置顶渲染聚焦卡
-          const trace = getLatestRagTrace();
+          // V6-M1：兜底同样按当前成员过滤，避免展示其他成员的 trace
+          const latest = getLatestRagTrace();
+          const trace =
+            latest?.memberId === memberIdRef.current ? latest : null;
           const resolved =
             hit ??
             trace?.acceptedHits.find((h) => h.id === hitId) ??
@@ -200,7 +249,7 @@ export default function EnginePerspective({
     [snapshot],
   );
 
-  /** V5.1 P0-3：证据卡含可展开白名单原文；引用聚焦时自动展开。 */
+  /** V5.1 P0-3：证据卡含可展开证据摘录；引用聚焦时自动展开。 */
   const renderEvidenceCard = (hit: RagTraceHit) => {
     const expanded = expandedIds.includes(hit.id);
     return (
@@ -247,7 +296,7 @@ export default function EnginePerspective({
             size={10}
             className={`transition-transform ${expanded ? 'rotate-180' : ''}`}
           />
-          白名单原文
+          证据摘录
         </button>
         {expanded && (
           <p
@@ -278,7 +327,7 @@ export default function EnginePerspective({
                 确定性引擎实时透视台
               </h2>
               <p className="text-[10px] font-medium text-teal-700">
-                本地确定性计算 · 0 大模型幻觉
+                确定性规则前置 · 白名单证据约束
               </p>
             </div>
           </div>
@@ -431,6 +480,62 @@ export default function EnginePerspective({
                   </div>
                 </section>
 
+                {reconPairs.length > 0 && (
+                  <section className="mt-4" data-recon-evidence>
+                    <h3 className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                      <ShieldAlert size={14} className="text-teal-600" />
+                      用药差异核对证据
+                    </h3>
+                    <div className="mt-2 space-y-2">
+                      {reconPairs.map((pair) => {
+                        const handover = buildReconciliationHandover(pair);
+                        const toneCls =
+                          handover.badgeTone === 'red'
+                            ? 'bg-red-50 text-red-700 ring-red-200'
+                            : handover.badgeTone === 'amber'
+                              ? 'bg-amber-50 text-amber-800 ring-amber-200'
+                              : 'bg-slate-100 text-slate-600 ring-slate-200';
+                        return (
+                          <div
+                            key={pair.id}
+                            className="rounded-xl bg-slate-50 p-2.5 ring-1 ring-slate-200/60"
+                          >
+                            {[pair.active, pair.purchase].map((source) => (
+                              <p
+                                key={source.recordId}
+                                className="text-[10px] leading-4 text-slate-600"
+                              >
+                                <span className="font-semibold text-slate-700">
+                                  {source.drugName}
+                                </span>
+                                <span className="text-slate-400">
+                                  {' '}
+                                  · {source.recordedDate} · {source.sourceLabel}
+                                </span>
+                              </p>
+                            ))}
+                            <p className="mt-1 text-[10px] text-teal-700">
+                              成分匹配规则：{pair.activeIngredient}
+                              （药品规则库成分精确相交，原始记录不可变）
+                            </p>
+                            <p className="mt-1 flex items-center gap-1.5">
+                              <span
+                                data-recon-status={pair.status}
+                                className={`rounded-full px-1.5 py-0.5 text-[9px] font-medium ring-1 ${toneCls}`}
+                              >
+                                {handover.badgeText}
+                              </span>
+                            </p>
+                            <p className="mt-1 text-[10px] leading-4 text-slate-500">
+                              {handover.summaryLine}
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+
                 <section className="mt-4" ref={ragSectionRef}>
                   <h3 className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
                     <BookOpenCheck size={14} className="text-teal-600" />
@@ -480,7 +585,7 @@ export default function EnginePerspective({
                       <p className="text-[10px] leading-4 text-slate-400">
                         {liveTrace.memberLabel} · 端侧耗时{' '}
                         {liveTrace.elapsedMs.toFixed(1)}ms（performance.now
-                        实测）· 0 数据出域
+                        实测）· 本步在本机完成
                       </p>
 
                       <div className="rounded-xl bg-white p-2.5 ring-1 ring-slate-200/60">

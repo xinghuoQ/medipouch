@@ -290,6 +290,8 @@ export default function SettingsDrawer({
           </h3>
           <p className="mt-1 text-[11px] leading-5 text-slate-500">
             把家人的健康档案加密打包带走：换手机、传给家人，输入同一密码即可安全恢复。
+            备份覆盖全部 10 张健康数据表（含症状、疫苗、退烧日志与复诊照片），不含
+            API Key 与应用设置。
           </p>
           <p className="mt-0.5 text-[10px] leading-4 text-slate-300">
             本地加密 PBKDF2 + AES-GCM · 密码 4–8 位，忘记密码将无法恢复

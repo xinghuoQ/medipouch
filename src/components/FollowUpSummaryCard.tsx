@@ -10,6 +10,10 @@ import {
 } from '../engine/snapshotBuilder';
 import { getLabRefById, pickRange } from '../engine/labEvaluator';
 import { ANTIPYRETIC_RULES } from '../engine/pediatricGuard';
+import {
+  buildReconciliationHandover,
+  type MedDiscrepancyPair,
+} from '../engine/reconcileEngine';
 import DermBodyMapSvg from './DermBodyMapSvg';
 import type { FollowUpEditDraft } from './FollowUpEditDrawer';
 import type {
@@ -316,6 +320,8 @@ interface FollowUpSummaryCardProps {
   feverLogs: FeverMedLog[];
   vaccines: VaccineRecord[];
   scene: FollowUpScene;
+  /** V6-M2：用药差异对账态（模块04内子块，预览与 PNG 同源同步） */
+  reconciliations?: MedDiscrepancyPair[];
   /** PNG 导出模式：隐藏工具栏，0 照片时完全隐藏照片模块 */
   exporting: boolean;
   exportRef: RefObject<HTMLDivElement | null>;
@@ -335,6 +341,7 @@ export default function FollowUpSummaryCard({
   feverLogs,
   vaccines,
   scene,
+  reconciliations = [],
   exporting,
   exportRef,
   draft,
@@ -610,7 +617,7 @@ export default function FollowUpSummaryCard({
                 {ANTIPYRETIC_RULES[status.medClass].label}：已用 {status.dosesLast24h}/
                 {status.maxDosesPer24h} 次 ·{' '}
                 {status.canTakeNow
-                  ? '当前可用'
+                  ? '未触发间隔/次数锁（不代表适合服用，不建议自行交替用药，请遵医嘱）'
                   : status.blockReason === 'cooldown'
                     ? `冷却中，还需 ${status.remainingCooldownMinutes} 分钟`
                     : '24h 次数已达上限'}
@@ -826,6 +833,61 @@ export default function FollowUpSummaryCard({
             </div>
           ) : (
             <div style={emptyTextStyle}>暂无在服药物记录</div>
+          )}
+          {/* V6-M2：用药差异核对子块（不新增模块编号，PNG 同源导出） */}
+          {reconciliations.length > 0 && (
+            <div
+              data-recon-summary
+              style={{
+                border: '1px solid #e2e8f0',
+                borderRadius: 10,
+                marginTop: 6,
+                padding: '8px 10px',
+              }}
+            >
+              <div style={{ ...subLabelStyle, marginBottom: 4 }}>
+                用药差异核对（档案在服 × 医保购药）
+              </div>
+              {reconciliations.map((pair) => {
+                const handover = buildReconciliationHandover(pair);
+                const tone =
+                  handover.badgeTone === 'red'
+                    ? { background: '#fef2f2', color: '#b91c1c', border: '#fecaca' }
+                    : handover.badgeTone === 'amber'
+                      ? { background: '#fffbeb', color: '#92400e', border: '#fde68a' }
+                      : { background: '#f1f5f9', color: '#475569', border: '#e2e8f0' };
+                return (
+                  <div key={pair.id} style={{ marginTop: 4 }}>
+                    <span
+                      data-recon-status={pair.status}
+                      style={{
+                        background: tone.background,
+                        border: `1px solid ${tone.border}`,
+                        borderRadius: 999,
+                        color: tone.color,
+                        display: 'inline-block',
+                        fontSize: 10,
+                        fontWeight: 600,
+                        padding: '2px 8px',
+                      }}
+                    >
+                      {handover.badgeText}
+                    </span>
+                    <div
+                      data-recon-summary-line
+                      style={{
+                        color: '#334155',
+                        fontSize: 11,
+                        lineHeight: 1.7,
+                        marginTop: 4,
+                      }}
+                    >
+                      {handover.summaryLine}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           )}
       </ModuleBlock>
 

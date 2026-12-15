@@ -140,6 +140,24 @@ export interface FollowUpPhoto {
   caption?: string;
 }
 
+/** V6-M1：医保购药 × 在服药对账记录（M1 仅建表，M2 写入） */
+export type ReconciliationStatus =
+  | 'unconfirmed'
+  | 'switched_brand'
+  | 'taking_both'
+  | 'unsure';
+
+export interface MedReconciliationRecord {
+  id: string; // recon:${memberId}:${activeRecordId}:${purchaseRecordId}:${activeIngredient}
+  memberId: string;
+  activeRecordId: string;
+  purchaseRecordId: string;
+  activeIngredient: string;
+  sourceFingerprint: string;
+  status: ReconciliationStatus;
+  updatedAt: string;
+}
+
 export type FollowUpScene = 'general' | 'pediatric' | 'dermatology';
 
 export interface FollowUpAppealState {

@@ -110,6 +110,36 @@ function clampScore(value: number): number {
   return round2(Math.min(0.99, Math.max(0, value)));
 }
 
+/** V6-M1：已确诊 ASCVD（冠心病/支架/心梗/脑卒中）判定，召回与浏览门控共用。 */
+export function memberHasAscvd(
+  chronicConditions: string[],
+  surgeries: string[],
+): boolean {
+  const ascvdPattern = /冠心病|支架|心梗|心肌梗死|脑卒中|脑梗/;
+  return [...chronicConditions, ...surgeries].some((item) =>
+    ascvdPattern.test(item),
+  );
+}
+
+/** V6-M1：指南对当前成员是否适用（年龄组/儿科限定/ASCVD 一级预防硬过滤），召回与浏览门控共用同一规则。 */
+export function isGuidelineEligibleForMember(
+  snippet: GuidelineSnippet,
+  age: number,
+  hasAscvd: boolean,
+): boolean {
+  const group = ageGroupOf(age);
+  return (
+    (snippet.targetGroups.includes(group) || snippet.targetGroups.includes('all')) &&
+    !(age >= 14 && snippet.population === 'pediatric') &&
+    // V5.1 P1-2：已确诊 ASCVD 成员硬过滤「一级预防」指南
+    !(
+      hasAscvd &&
+      (snippet.title.includes('一级预防') ||
+        snippet.keywords.some((k) => k.includes('一级预防')))
+    )
+  );
+}
+
 function guidelineCitationTag(id: string): string {
   const num = parseInt(id.replace(/\D/g, ''), 10);
   return `[指南#${Number.isFinite(num) ? num : id}]`;
@@ -156,17 +186,8 @@ function recallGuidelines(
   drugEntitiesInRaw: string[],
   hasAscvd: boolean,
 ): RagTraceHit[] {
-  const group = ageGroupOf(age);
-  const pool = guidelinePool.filter(
-    (s) =>
-      (s.targetGroups.includes(group) || s.targetGroups.includes('all')) &&
-      !(age >= 14 && s.population === 'pediatric') &&
-      // V5.1 P1-2：已确诊 ASCVD（冠心病/支架/心梗/脑卒中）成员硬过滤「一级预防」指南
-      !(
-        hasAscvd &&
-        (s.title.includes('一级预防') ||
-          s.keywords.some((k) => k.includes('一级预防')))
-      ),
+  const pool = guidelinePool.filter((s) =>
+    isGuidelineEligibleForMember(s, age, hasAscvd),
   );
   const hits: RagTraceHit[] = [];
 
@@ -358,11 +379,10 @@ export function runTransparentRagPipeline(
   const effectiveLower = effectiveQuery.toLowerCase();
   const terms = expandQueryTerms(effectiveQuery, guidelinePool);
   // V5.1 P1-2：慢病/手术史含已确诊 ASCVD → 一级预防指南硬过滤
-  const ascvdPattern = /冠心病|支架|心梗|心肌梗死|脑卒中|脑梗/;
-  const hasAscvd = [
-    ...snapshot.member.chronicConditions,
-    ...snapshot.member.surgeries,
-  ].some((item) => ascvdPattern.test(item));
+  const hasAscvd = memberHasAscvd(
+    snapshot.member.chronicConditions,
+    snapshot.member.surgeries,
+  );
   const allHits = [
     ...recallGuidelines(
       effectiveLower,
@@ -441,6 +461,16 @@ export function subscribeRagTrace(
 
 export function getLatestRagTrace(): RagPipelineTrace | null {
   return latestTrace;
+}
+
+/** V6-M1：按成员隔离订阅——其他成员（含晚到）的 trace 一律不投递。 */
+export function subscribeRagTraceForMember(
+  memberId: string,
+  listener: (trace: RagPipelineTrace) => void,
+): () => void {
+  return subscribeRagTrace((trace) => {
+    if (trace.memberId === memberId) listener(trace);
+  });
 }
 
 /* ---- 引用聚焦联动（左侧引用徽章 → 右栏证据卡滚动高亮 + 自动展开原文） ---- */
