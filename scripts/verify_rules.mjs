@@ -1,8 +1,8 @@
 /**
- * 赛前收口验收脚本：88 条断言（原 76 条全部保留 + P0 修复新增 12 条：
- * 频次解析/时段决议/存量迁移×4、停用排除 DDI/待服/饮食×3、停删恢复与实时同源落库源码收口×5），
+ * 赛前收口验收脚本：92 条断言（原 88 条全部保留 + 指南库扩容 67→200 新增 4 条：
+ * 规模/唯一性/标签合法性、宝宝列表 0 条成人条目、奶奶搜阿司匹林 0 条、妈妈饮食提问实测痛点），
  * 直接加载 src/engine/*.ts（Node >= 23.6 原生类型剥离）。
- * 运行：node scripts/verify_rules.mjs   DoD：退出码 0 且打印 88/88 PASS
+ * 运行：node scripts/verify_rules.mjs   DoD：退出码 0 且打印 92/92 PASS
  */
 import { registerHooks } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -64,7 +64,7 @@ const {
   buildSourceFingerprint,
 } = await import('../src/engine/reconcileEngine.ts');
 
-const TOTAL = 88;
+const TOTAL = 92;
 let passed = 0;
 let failed = 0;
 function check(no, name, cond, detail = '') {
@@ -751,6 +751,65 @@ check(88, 'P0-4 文案收口：设置抽屉「11 张健康数据表（含…复�
     && !settings.includes('10 张健康数据表')
     && backup.includes('candidate.version !== 1')
     && backup.includes('旧版备份（version 1）无 manifest，跳过核对');
+})());
+
+// ---------- 指南库扩容（67 → 200）：规模 / 唯一性 / 标签合法性 / 人群门控 / 实测痛点 ----------
+const allSnippets = guidelineDb.snippets;
+const newSnippets = allSnippets.filter((s) => Number(s.id.replace(/\D/g, '')) >= 68);
+const LEGAL_POPULATIONS = ['adult', 'senior', 'pediatric'];
+const LEGAL_GROUPS = ['adult', 'elder', 'child', 'all'];
+const snippetMatchesQuery = (s, query) => {
+  const key = query.trim().toLowerCase();
+  if (!key) return true;
+  return s.title.toLowerCase().includes(key)
+    || s.content.toLowerCase().includes(key)
+    || s.keywords.some((k) => k.toLowerCase().includes(key));
+};
+check(89, '指南库总数 === 200 / id 唯一 / 每条非空真实 source / 新增 133 条均显式合法人口标签', (() => {
+  const ids = allSnippets.map((s) => s.id);
+  return allSnippets.length === 200
+    && new Set(ids).size === 200
+    && newSnippets.length === 133
+    && allSnippets.every((s) => typeof s.sourceName === 'string' && s.sourceName.trim().length > 0
+      && s.sourceName.includes('《') && s.sourceName.includes('》'))
+    && allSnippets.every((s) => Array.isArray(s.targetGroups) && s.targetGroups.length > 0
+      && s.targetGroups.every((g) => LEGAL_GROUPS.includes(g)))
+    && allSnippets.every((s) => s.population === undefined || LEGAL_POPULATIONS.includes(s.population))
+    && newSnippets.every((s) => LEGAL_POPULATIONS.includes(s.population))
+    && newSnippets.every((s) => s.population === 'pediatric'
+      || (!s.targetGroups.includes('all') && !s.targetGroups.includes('child')));
+})());
+check(90, '宝宝（6岁）指南筛选列表：0 条成人慢病/成人食养条目（含新增 133 条）', (() => {
+  const browse = allSnippets.filter((s) => isGuidelineEligibleForMember(s, 6, false));
+  return browse.length > 0
+    && browse.every((s) => s.population !== 'adult' && s.population !== 'senior')
+    && browse.every((s) => !s.title.includes('成人'))
+    && browse.some((s) => s.id === 'G046');
+})());
+check(91, '奶奶（78岁·ASCVD）指南库搜「阿司匹林」=== 0 条；宝宝仅命中 G047', (() => {
+  const hasAscvd = memberHasAscvd(grandma.chronicConditions, grandma.surgeries);
+  const grandmaList = allSnippets.filter(
+    (s) => isGuidelineEligibleForMember(s, 78, hasAscvd) && snippetMatchesQuery(s, '阿司匹林'),
+  );
+  const babyList = allSnippets.filter(
+    (s) => isGuidelineEligibleForMember(s, 6, false) && snippetMatchesQuery(s, '阿司匹林'),
+  );
+  return grandmaList.length === 0
+    && babyList.length === 1 && babyList[0].id === 'G047';
+})());
+check(92, '妈妈（59F·血脂偏高/甲减）问「平时饮食有什么要注意的」最高分 ≥ 0.60 且命中血脂/甲减饮食指南', (() => {
+  const mom = {
+    id: 'm_mom', name: '妈妈', relation: '母亲', gender: 'female', birthYear: 1967,
+    themeColor: 'rose', allergies: [], chronicConditions: ['血脂偏高', '甲状腺功能减退'],
+    isDemo: true, surgeries: [], transfusions: [],
+  };
+  const momSnapshot = buildDeterministicSnapshot(mom, [], [], NOW);
+  const trace = runTransparentRagPipeline('平时饮食有什么要注意的', momSnapshot);
+  return momSnapshot.member.age === 59
+    && trace.decision === 'grounded_pass'
+    && trace.topScore >= 0.6
+    && trace.acceptedHits.some((h) => h.sourceType === 'guideline'
+      && /血脂|甲减|甲状腺/.test(h.title) && /饮食/.test(h.excerpt));
 })());
 
 console.log('----------------------------------------');

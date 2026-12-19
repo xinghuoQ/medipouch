@@ -638,7 +638,7 @@ async function main() {
     const guideCountText = await page.locator('[data-guide-count]').innerText();
     check(
       'V6-M1 指南库诚实计数标签（按当前规则筛选/全库）',
-      /按当前规则筛选 \d+ 条 \/ 全库 67 条/.test(guideCountText),
+      /按当前规则筛选 \d+ 条 \/ 全库 200 条/.test(guideCountText),
       guideCountText.replace(/\s+/g, ' ').slice(0, 60),
     );
     check(
