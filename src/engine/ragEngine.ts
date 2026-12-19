@@ -659,3 +659,20 @@ export function resolveRagCitation(citationTag: string): RagTraceHit | null {
   }
   return null;
 }
+
+/** 回答正文中出现的说明书引用标签（仅取格式合法、药名非空的标签）。 */
+const CITED_DRUG_TAG_RE = /\[说明书:([^\]]+)\]/g;
+
+/**
+ * 统计回答正文中实际引用的去重说明书数量。
+ * 页脚依据数必须与正文引用一致：正文出现 [说明书:药名] 时不得再显示「0 份药品说明书」。
+ */
+export function countCitedDrugLeaflets(text: string): number {
+  if (!text) return 0;
+  const names = new Set<string>();
+  for (const match of text.matchAll(CITED_DRUG_TAG_RE)) {
+    const name = match[1].trim();
+    if (name) names.add(name);
+  }
+  return names.size;
+}

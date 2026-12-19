@@ -1,8 +1,8 @@
 /**
- * 赛前收口验收脚本：92 条断言（原 88 条全部保留 + 指南库扩容 67→200 新增 4 条：
- * 规模/唯一性/标签合法性、宝宝列表 0 条成人条目、奶奶搜阿司匹林 0 条、妈妈饮食提问实测痛点），
- * 直接加载 src/engine/*.ts（Node >= 23.6 原生类型剥离）。
- * 运行：node scripts/verify_rules.mjs   DoD：退出码 0 且打印 92/92 PASS
+ * 赛前收口验收脚本：93 条断言（原 92 条全部保留 + AI 页脚依据计数新增 1 条：
+ * countCitedDrugLeaflets 正文 [说明书:...] 去重计数），直接加载 src/engine/*.ts
+ * （Node >= 23.6 原生类型剥离）。
+ * 运行：node scripts/verify_rules.mjs   DoD：退出码 0 且打印 93/93 PASS
  */
 import { registerHooks } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -56,6 +56,7 @@ const {
   subscribeRagTraceForMember,
   isGuidelineEligibleForMember,
   memberHasAscvd,
+  countCitedDrugLeaflets,
 } = await import('../src/engine/ragEngine.ts');
 const guidelineDb = (await import('../src/data/guidelineRagDb.json')).default;
 const {
@@ -64,7 +65,7 @@ const {
   buildSourceFingerprint,
 } = await import('../src/engine/reconcileEngine.ts');
 
-const TOTAL = 92;
+const TOTAL = 93;
 let passed = 0;
 let failed = 0;
 function check(no, name, cond, detail = '') {
@@ -810,6 +811,19 @@ check(92, '妈妈（59F·血脂偏高/甲减）问「平时饮食有什么要注
     && trace.topScore >= 0.6
     && trace.acceptedHits.some((h) => h.sourceType === 'guideline'
       && /血脂|甲减|甲状腺/.test(h.title) && /饮食/.test(h.excerpt));
+})());
+
+// ---------- AI 回答页脚依据计数：正文引用说明书数必须与页脚一致 ----------
+check(93, 'countCitedDrugLeaflets：正文 [说明书:...] 去重计数（正文有引用时页脚不得为 0）', (() => {
+  const cited = '他汀类药物需注意 [说明书:立普妥] 与 [说明书:优甲乐]；另见 [说明书:立普妥] 重复引用。';
+  const empty = '本次回答仅引用 [指南#12] 与 [指南#77]，未引用任何说明书。';
+  const malformed = '残缺标签 [说明书:] 与 [说明书: ] 不计入。';
+  return countCitedDrugLeaflets(cited) === 2
+    && countCitedDrugLeaflets(empty) === 0
+    && countCitedDrugLeaflets(malformed) === 0
+    && countCitedDrugLeaflets('') === 0
+    && countCitedDrugLeaflets(undefined) === 0
+    && Math.max(0, countCitedDrugLeaflets(cited)) === 2;
 })());
 
 console.log('----------------------------------------');

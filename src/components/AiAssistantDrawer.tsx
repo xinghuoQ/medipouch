@@ -18,6 +18,7 @@ import {
   publishRagTrace,
   resolveRagCitation,
   runTransparentRagPipeline,
+  countCitedDrugLeaflets,
   type RagPipelineTrace,
   type RagTraceHit,
 } from '../engine/ragEngine';
@@ -760,7 +761,10 @@ export default function AiAssistantDrawer({
               依据{' '}
               {trace.acceptedHits.filter((h) => h.sourceType === 'guideline').length}{' '}
               条白名单指南 ·{' '}
-              {trace.acceptedHits.filter((h) => h.sourceType === 'drug_leaflet').length}{' '}
+              {Math.max(
+                trace.acceptedHits.filter((h) => h.sourceType === 'drug_leaflet').length,
+                countCitedDrugLeaflets(msg.text),
+              )}{' '}
               份药品说明书生成
             </p>
           )}
