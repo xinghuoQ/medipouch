@@ -634,7 +634,7 @@ export default function KnowledgeLookupModal({
                       data-index-latency
                       className="text-[11px] font-medium text-teal-700"
                     >
-                      端侧全量检索 {indexData.ms.toFixed(1)}ms · 0 数据出域 · 共{' '}
+                      端侧全量检索 {indexData.ms.toFixed(1)}ms · 本次检索未调用云端 · 共{' '}
                       {indexData.rows.length} 种
                     </p>
                     {indexData.rows.length === 0 ? (

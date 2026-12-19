@@ -46,8 +46,12 @@ import { analyzeTrend, collectSeries } from '../engine/trendAnalyzer';
 import {
   buildDeterministicSnapshot,
   computeMedStats,
+  resolveTimeSlots,
 } from '../engine/snapshotBuilder';
-import { collectSeniorRedLineWarnings } from '../engine/cdssChecker';
+import {
+  checkActiveMedications,
+  collectSeniorRedLineWarnings,
+} from '../engine/cdssChecker';
 import type { CaptureDocType } from '../services/aiClient';
 import AiAssistantDrawer from '../components/AiAssistantDrawer';
 import KnowledgeLookupModal from '../components/KnowledgeLookupModal';
@@ -709,6 +713,7 @@ function MedEfficacyModal({
   const [efficacyNote, setEfficacyNote] = useState(med.efficacyNote ?? '');
   const [course, setCourse] = useState(med.course ?? '');
   const [startDate, setStartDate] = useState(med.startDate);
+  const [frequency, setFrequency] = useState(med.frequency);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -719,10 +724,22 @@ function MedEfficacyModal({
     }
     setSaving(true);
     try {
+      const nextFrequency = frequency.trim();
       await db.medications.update(med.id, {
         efficacyNote: efficacyNote.trim() || undefined,
         course: course.trim() || undefined,
         startDate,
+        frequency: nextFrequency,
+        // P0-3：改频次时按新频次重建未来打卡时段；已打卡记录（checkInLogs）原样保留
+        ...(nextFrequency !== med.frequency
+          ? {
+              timeSlots: resolveTimeSlots(
+                nextFrequency,
+                med.scheduleType,
+                med.timeSlots,
+              ),
+            }
+          : {}),
       });
       await onSaved();
       onClose();
@@ -767,6 +784,23 @@ function MedEfficacyModal({
               className={textareaClass}
             />
           </Field>
+          <Field label="频次（修改后按新频次重建打卡时段，已打卡记录保留）">
+            <input
+              value={frequency}
+              onChange={(event) => setFrequency(event.target.value)}
+              placeholder="如：每日2次 早晚餐后"
+              data-med-frequency
+              className={inputClass}
+            />
+          </Field>
+          {med.scheduleType === 'regular' && (
+            <p className="text-[11px] text-slate-400" data-med-slot-preview>
+              打卡时段预览：
+              {resolveTimeSlots(frequency.trim(), med.scheduleType, med.timeSlots)
+                .map((slot) => SLOT_LABELS[slot] ?? slot)
+                .join('、') || '无'}
+            </p>
+          )}
           <div className="grid grid-cols-2 gap-3">
             <Field label="疗程（选填）">
               <input
@@ -849,6 +883,8 @@ export default function PouchDetail({
   );
   const [symptomEditorOpen, setSymptomEditorOpen] = useState(false);
   const [medEditor, setMedEditor] = useState<MedicationRecord | null>(null);
+  const [medDeleteTarget, setMedDeleteTarget] =
+    useState<MedicationRecord | null>(null);
 
   const age = new Date().getFullYear() - member.birthYear;
   const isPediatric = age < 14;
@@ -932,6 +968,16 @@ export default function PouchDetail({
 
   const medStats = useMemo(() => computeMedStats(meds), [meds]);
 
+  // P0-1/P0-2：与右侧透视台同源的用药安全重算（checkActiveMedications 内部按 isActive 过滤）
+  const medSafetyAlerts = useMemo(
+    () => checkActiveMedications(meds, member.allergies),
+    [meds, member.allergies],
+  );
+  const stoppedMeds = useMemo(
+    () => meds.filter((med) => !med.isActive),
+    [meds],
+  );
+
   const aiSnapshot = useMemo(
     () =>
       aiOpen
@@ -1012,6 +1058,50 @@ export default function PouchDetail({
         item.id === med.id ? { ...item, checkInLogs: nextLogs } : item,
       ),
     );
+  };
+
+  /** P0-1 停用：移出在服列表，DDI/待服/依从性即时按剩余在服药重算；历史记录保留。 */
+  const handleStopMed = async (med: MedicationRecord) => {
+    const stoppedAt = new Date().toISOString();
+    await db.medications
+      .where('id')
+      .equals(med.id)
+      .modify((item) => {
+        item.isActive = false;
+        item.stoppedAt = stoppedAt;
+      });
+    setMeds((prev) =>
+      prev.map((item) =>
+        item.id === med.id ? { ...item, isActive: false, stoppedAt } : item,
+      ),
+    );
+  };
+
+  /** P0-1 恢复在服：清除停用标记，重新参与 DDI/待服计算。 */
+  const handleResumeMed = async (med: MedicationRecord) => {
+    await db.medications
+      .where('id')
+      .equals(med.id)
+      .modify((item) => {
+        item.isActive = true;
+        delete item.stoppedAt;
+      });
+    setMeds((prev) =>
+      prev.map((item) => {
+        if (item.id !== med.id) return item;
+        const next = { ...item, isActive: true };
+        delete next.stoppedAt;
+        return next;
+      }),
+    );
+  };
+
+  /** P0-1 删除（误录）：药品记录与未来打卡排程一并删除，不可恢复。 */
+  const handleDeleteMed = async () => {
+    if (!medDeleteTarget) return;
+    await db.medications.delete(medDeleteTarget.id);
+    setMeds((prev) => prev.filter((item) => item.id !== medDeleteTarget.id));
+    setMedDeleteTarget(null);
   };
 
   const handleDeleteSymptom = async (id: string) => {
@@ -1629,6 +1719,40 @@ export default function PouchDetail({
 
           {isPediatric && <PediatricPanel member={member} />}
 
+          {medSafetyAlerts.length > 0 && (
+            <div
+              role="alert"
+              data-med-safety
+              data-ddi-count={
+                medSafetyAlerts.filter((alert) => alert.type === 'ddi').length
+              }
+              data-duplicate-count={
+                medSafetyAlerts.filter(
+                  (alert) => alert.type === 'duplicate_ingredient',
+                ).length
+              }
+              data-allergy-count={
+                medSafetyAlerts.filter((alert) => alert.type === 'allergy')
+                  .length
+              }
+              className="mt-2 rounded-2xl bg-red-50 p-4 ring-1 ring-red-200"
+            >
+              <h3 className="text-sm font-bold text-red-700">
+                ⚠️ 用药安全提醒 · 命中 {medSafetyAlerts.length} 条
+              </h3>
+              <ul className="mt-1 space-y-1 text-xs leading-5 text-red-700">
+                {medSafetyAlerts.map((alert) => (
+                  <li key={`${alert.type}-${alert.title}`}>
+                    · {alert.title}：{alert.detail}
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-1.5 text-[10px] text-red-500">
+                建议咨询医生或药师，勿自行停药/换药
+              </p>
+            </div>
+          )}
+
           {age >= 60 && dietaryWarnings.length > 0 && (
             <div
               data-senior-dietary
@@ -1732,15 +1856,34 @@ export default function PouchDetail({
                           疗效反馈：{med.efficacyNote}
                         </p>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => setMedEditor(med)}
-                        data-med-efficacy-edit={med.id}
-                        className="mt-1.5 flex min-h-11 items-center gap-1 rounded-xl bg-slate-50 px-3 text-xs font-medium text-slate-600 ring-1 ring-slate-200 active:bg-slate-100"
-                      >
-                        <Pencil size={13} />
-                        疗效反馈
-                      </button>
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setMedEditor(med)}
+                          data-med-efficacy-edit={med.id}
+                          className="flex min-h-11 items-center gap-1 rounded-xl bg-slate-50 px-3 text-xs font-medium text-slate-600 ring-1 ring-slate-200 active:bg-slate-100"
+                        >
+                          <Pencil size={13} />
+                          疗效反馈
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleStopMed(med)}
+                          data-med-stop={med.id}
+                          className="flex min-h-11 items-center rounded-xl bg-amber-50 px-3 text-xs font-medium text-amber-700 ring-1 ring-amber-200 active:bg-amber-100"
+                        >
+                          停用
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMedDeleteTarget(med)}
+                          data-med-delete={med.id}
+                          className="flex min-h-11 items-center gap-1 rounded-xl bg-red-50 px-3 text-xs font-medium text-red-600 ring-1 ring-red-200 active:bg-red-100"
+                        >
+                          <Trash2 size={13} />
+                          删除
+                        </button>
+                      </div>
                       <div className="mt-2 flex flex-wrap gap-1.5">
                         {slots.map((slot) => {
                           const taken = med.checkInLogs.some(
@@ -1809,15 +1952,34 @@ export default function PouchDetail({
                         疗效反馈：{med.efficacyNote}
                       </p>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => setMedEditor(med)}
-                      data-med-efficacy-edit={med.id}
-                      className="mt-1.5 flex min-h-11 items-center gap-1 rounded-xl bg-slate-50 px-3 text-xs font-medium text-slate-600 ring-1 ring-slate-200 active:bg-slate-100"
-                    >
-                      <Pencil size={13} />
-                      疗效反馈
-                    </button>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setMedEditor(med)}
+                        data-med-efficacy-edit={med.id}
+                        className="flex min-h-11 items-center gap-1 rounded-xl bg-slate-50 px-3 text-xs font-medium text-slate-600 ring-1 ring-slate-200 active:bg-slate-100"
+                      >
+                        <Pencil size={13} />
+                        疗效反馈
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleStopMed(med)}
+                        data-med-stop={med.id}
+                        className="flex min-h-11 items-center rounded-xl bg-amber-50 px-3 text-xs font-medium text-amber-700 ring-1 ring-amber-200 active:bg-amber-100"
+                      >
+                        停用
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMedDeleteTarget(med)}
+                        data-med-delete={med.id}
+                        className="flex min-h-11 items-center gap-1 rounded-xl bg-red-50 px-3 text-xs font-medium text-red-600 ring-1 ring-red-200 active:bg-red-100"
+                      >
+                        <Trash2 size={13} />
+                        删除
+                      </button>
+                    </div>
                   </li>
                 ))}
               </ul>
@@ -1826,6 +1988,63 @@ export default function PouchDetail({
               PRN 用药不进入每日打卡与服药率统计
             </p>
           </div>
+
+          {stoppedMeds.length > 0 && (
+            <div className="mt-3" data-stopped-meds>
+              <h3 className={`font-semibold ${sectionTitle}`}>
+                已停用（{stoppedMeds.length}）
+              </h3>
+              <p className="mt-1 text-[10px] text-slate-400">
+                已停用药物不参与 DDI、饮食禁忌、今日待服与服药率统计；历史服药/就诊记录保留
+              </p>
+              <ul className="mt-2 space-y-2">
+                {stoppedMeds.map((med) => (
+                  <li
+                    key={med.id}
+                    className="rounded-2xl bg-slate-50 p-3 ring-1 ring-slate-200/70"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-slate-500">
+                          {med.brandName}
+                        </p>
+                        <p className="truncate text-[11px] text-slate-400">
+                          {med.genericName}
+                        </p>
+                      </div>
+                      <span className="shrink-0 rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                        已停用
+                      </span>
+                    </div>
+                    {med.stoppedAt && (
+                      <p className="mt-1 text-[11px] text-slate-400">
+                        停用时间：{med.stoppedAt.slice(0, 10)}
+                      </p>
+                    )}
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleResumeMed(med)}
+                        data-med-resume={med.id}
+                        className="flex min-h-11 items-center rounded-xl bg-teal-50 px-3 text-xs font-medium text-teal-700 ring-1 ring-teal-200 active:bg-teal-100"
+                      >
+                        恢复在服
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMedDeleteTarget(med)}
+                        data-med-delete={med.id}
+                        className="flex min-h-11 items-center gap-1 rounded-xl bg-red-50 px-3 text-xs font-medium text-red-600 ring-1 ring-red-200 active:bg-red-100"
+                      >
+                        <Trash2 size={13} />
+                        删除
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </section>
       )}
 
@@ -1888,6 +2107,44 @@ export default function PouchDetail({
               <button
                 type="button"
                 onClick={() => void handleDeleteVisit()}
+                className="h-11 flex-1 rounded-2xl bg-red-600 text-sm font-semibold text-white"
+              >
+                删除
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {medDeleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-6 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="确认删除药品"
+          data-med-delete-dialog
+        >
+          <div className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-2xl">
+            <h3 className="text-base font-semibold text-slate-900">
+              删除「{medDeleteTarget.brandName}」？
+            </h3>
+            <p className="mt-1 text-xs leading-5 text-slate-500">
+              删除后不可恢复：该药品记录与未来的打卡排程将一并删除。
+              如果是医生让停的药，请改用「停用」以保留历史记录。
+            </p>
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setMedDeleteTarget(null)}
+                data-med-delete-cancel
+                className="h-11 flex-1 rounded-2xl bg-slate-100 text-sm font-medium text-slate-600"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDeleteMed()}
+                data-med-delete-confirm
                 className="h-11 flex-1 rounded-2xl bg-red-600 text-sm font-semibold text-white"
               >
                 删除

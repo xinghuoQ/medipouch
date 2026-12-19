@@ -10,7 +10,7 @@ export interface GuidelineSnippet {
   title: string;
   sourceName: string;
   targetGroups: string[];
-  /** 儿童专属指南标记：age >= 14 的成人/长辈严格排除。 */
+  /** 人群限定标记：pediatric 排除 ≥14 岁；adult/senior 排除 <14 岁儿童。 */
   population?: string;
   keywords: string[];
   content: string;
@@ -122,7 +122,9 @@ export function retrieveGuidelines(
   const pool = snippets.filter(
     (snippet) =>
       (snippet.targetGroups.includes(group) || snippet.targetGroups.includes('all')) &&
-      !(age >= 14 && snippet.population === 'pediatric'),
+      !(age >= 14 && snippet.population === 'pediatric') &&
+      // 赛前收口①：成人/老年慢病指南对 <14 岁儿童硬过滤（与 ragEngine 门控同规则）
+      !(age < 14 && (snippet.population === 'adult' || snippet.population === 'senior')),
   );
   if (pool.length === 0 || !query.trim()) return [];
 

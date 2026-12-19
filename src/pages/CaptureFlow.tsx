@@ -33,6 +33,11 @@ import {
 } from '../engine/pdfReportParser';
 import { buildTrendAlerts } from '../engine/trendAnalyzer';
 import {
+  parseDailyDoses,
+  resolveTimeSlots,
+  slotsForDailyDoses,
+} from '../engine/snapshotBuilder';
+import {
   AiError,
   medicareHistoryExtract,
   pdfLabExtract,
@@ -800,12 +805,12 @@ export default function CaptureFlow({
       dosage: drugForm.dosage.trim(),
       frequency: drugForm.frequency.trim(),
       scheduleType: drugForm.scheduleType,
-      timeSlots:
-        drugForm.scheduleType === 'prn'
-          ? []
-          : drugForm.timeSlots.length > 0
-            ? drugForm.timeSlots
-            : ['morning'],
+      // P0-3：频次「每日 N 次」优先生成 N 个打卡时段，手选时段仅在频次不可解析时生效
+      timeSlots: resolveTimeSlots(
+        drugForm.frequency.trim(),
+        drugForm.scheduleType,
+        drugForm.timeSlots,
+      ),
       startDate: drugForm.startDate || todayStr(),
       isActive: true,
       checkInLogs: [],
@@ -1355,9 +1360,22 @@ export default function CaptureFlow({
                 <Field label="频次" low={isLow('frequency')}>
                   <input
                     className={inputCls(isLow('frequency'))}
+                    data-drug-frequency
                     value={drugForm.frequency}
                     onChange={(e) =>
-                      setDrugForm((prev) => ({ ...prev, frequency: e.target.value }))
+                      setDrugForm((prev) => {
+                        const frequency = e.target.value;
+                        const doses = parseDailyDoses(frequency);
+                        return {
+                          ...prev,
+                          frequency,
+                          // P0-3：输入「每日 N 次」即时同步时段预览
+                          timeSlots:
+                            prev.scheduleType === 'regular' && doses != null
+                              ? slotsForDailyDoses(doses)
+                              : prev.timeSlots,
+                        };
+                      })
                     }
                     placeholder="每日1次 早餐后"
                   />
@@ -1399,6 +1417,7 @@ export default function CaptureFlow({
                     <button
                       key={slot}
                       type="button"
+                      data-slot={slot}
                       aria-pressed={drugForm.timeSlots.includes(slot)}
                       onClick={() =>
                         setDrugForm((prev) => ({

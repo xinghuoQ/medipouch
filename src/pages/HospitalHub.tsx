@@ -134,6 +134,43 @@ export default function HospitalHub({
     setEditOpen(false);
   }, [member?.id]);
 
+  // P0-4：复诊诉求草稿从本地库恢复（此前仅存组件内存，切成员/刷新即丢，且不进备份）
+  useEffect(() => {
+    const memberId = member?.id;
+    if (!memberId) return;
+    let cancelled = false;
+    (async () => {
+      const record = await db.followUpDrafts.get(memberId);
+      if (cancelled || !record) return;
+      setDraft({
+        chiefOverride: record.chiefOverride ?? '',
+        appeals: record.appeals ?? [],
+        customAppeal: record.customAppeal ?? '',
+        dermRegions: record.dermRegions ?? [],
+        dermSymptoms: record.dermSymptoms ?? [],
+      });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [member?.id, dataVersion]);
+
+  // P0-4：草稿每次编辑即落库（memberId 主键），刷新/切成员/加密备份恢复后不丢
+  const handleDraftChange = (next: FollowUpEditDraft) => {
+    setDraft(next);
+    const memberId = member?.id;
+    if (!memberId) return;
+    void db.followUpDrafts.put({
+      memberId,
+      chiefOverride: next.chiefOverride || undefined,
+      appeals: next.appeals,
+      customAppeal: next.customAppeal || undefined,
+      dermRegions: next.dermRegions,
+      dermSymptoms: next.dermSymptoms,
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
   useEffect(() => {
     const memberId = member?.id;
     if (!memberId) {
@@ -362,7 +399,7 @@ export default function HospitalHub({
           draft={draft}
           appealOptions={[...FOLLOW_UP_APPEAL_OPTIONS]}
           photos={photos}
-          onChange={setDraft}
+          onChange={handleDraftChange}
           onPhotosChanged={() => setDataVersion((version) => version + 1)}
           onClose={() => setEditOpen(false)}
         />

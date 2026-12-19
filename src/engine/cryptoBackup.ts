@@ -2,6 +2,7 @@ import type { EntityTable } from 'dexie';
 import { db } from '../db/dexieDb';
 import type {
   FeverMedLog,
+  FollowUpDraftRecord,
   FollowUpPhoto,
   LabRecord,
   MedicationRecord,
@@ -19,7 +20,7 @@ const PBKDF2_ITERATIONS = 150_000;
 const SALT_BYTES = 16;
 const IV_BYTES = 12;
 
-/** V6-M1：备份覆盖全部 10 张健康数据表；旧版 5 表备份导入时新表按空处理（向后兼容）。 */
+/** P0-4：备份覆盖全部 11 张健康数据表（含复诊诉求草稿）；旧版备份导入时缺的新表按空处理（向后兼容）。 */
 export interface BackupBundle {
   members: MemberPouch[];
   visits: VisitRecord[];
@@ -31,7 +32,38 @@ export interface BackupBundle {
   feverMedLogs: FeverMedLog[];
   followUpPhotos: FollowUpPhoto[];
   medReconciliations: MedReconciliationRecord[];
+  followUpDrafts: FollowUpDraftRecord[];
 }
+
+const BACKUP_TABLE_KEYS = [
+  'members',
+  'visits',
+  'labRecords',
+  'medications',
+  'vitals',
+  'symptoms',
+  'vaccines',
+  'feverMedLogs',
+  'followUpPhotos',
+  'medReconciliations',
+  'followUpDrafts',
+] as const;
+
+type BackupTableKey = (typeof BACKUP_TABLE_KEYS)[number];
+
+const TABLE_LABELS: Record<BackupTableKey, string> = {
+  members: '成员档案',
+  visits: '就诊记录',
+  labRecords: '化验记录',
+  medications: '用药记录',
+  vitals: '生命体征',
+  symptoms: '症状日记',
+  vaccines: '疫苗记录',
+  feverMedLogs: '退烧用药日志',
+  followUpPhotos: '复诊照片',
+  medReconciliations: '用药对账',
+  followUpDrafts: '复诊诉求草稿',
+};
 
 interface BackupEnvelope {
   format: typeof BACKUP_FORMAT;
@@ -56,6 +88,8 @@ export interface BackupImportResult {
   createdAt: string;
   added: number;
   skipped: number;
+  /** P0-4：新版备份（payload version 2）逐表条数核对通过；旧版备份无 manifest 为 false。 */
+  manifestVerified: boolean;
 }
 
 /** 备份密码约束：4–8 位（导出与导入共用同一校验）。 */
@@ -122,6 +156,7 @@ async function collectBundle(memberId?: string): Promise<BackupBundle> {
       feverMedLogs,
       followUpPhotos,
       medReconciliations,
+      followUpDrafts,
     ] = await Promise.all([
       byMember<VisitRecord>(db.visits),
       byMember<LabRecord>(db.labRecords),
@@ -132,6 +167,7 @@ async function collectBundle(memberId?: string): Promise<BackupBundle> {
       byMember<FeverMedLog>(db.feverMedLogs),
       byMember<FollowUpPhoto>(db.followUpPhotos),
       byMember<MedReconciliationRecord>(db.medReconciliations),
+      db.followUpDrafts.where('memberId').equals(memberId).toArray(),
     ]);
     return {
       members: [member],
@@ -144,6 +180,7 @@ async function collectBundle(memberId?: string): Promise<BackupBundle> {
       feverMedLogs,
       followUpPhotos,
       medReconciliations,
+      followUpDrafts,
     };
   }
 
@@ -158,6 +195,7 @@ async function collectBundle(memberId?: string): Promise<BackupBundle> {
     feverMedLogs,
     followUpPhotos,
     medReconciliations,
+    followUpDrafts,
   ] = await Promise.all([
     db.members.toArray(),
     db.visits.toArray(),
@@ -169,6 +207,7 @@ async function collectBundle(memberId?: string): Promise<BackupBundle> {
     db.feverMedLogs.toArray(),
     db.followUpPhotos.toArray(),
     db.medReconciliations.toArray(),
+    db.followUpDrafts.toArray(),
   ]);
   return {
     members,
@@ -181,6 +220,7 @@ async function collectBundle(memberId?: string): Promise<BackupBundle> {
     feverMedLogs,
     followUpPhotos,
     medReconciliations,
+    followUpDrafts,
   };
 }
 
@@ -195,8 +235,13 @@ async function encryptBundle(
   const salt = crypto.getRandomValues(new Uint8Array(SALT_BYTES));
   const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
   const key = await deriveKey(passphrase, salt);
+  // P0-4：payload version 2 携带逐表条数清单（manifest），导入时核对，缺条显式报错。
+  // 外层信封 version 保持 1，旧版应用校验逻辑不受影响。
+  const manifest = Object.fromEntries(
+    BACKUP_TABLE_KEYS.map((key) => [key, bundle[key].length]),
+  ) as Record<BackupTableKey, number>;
   const plaintext = new TextEncoder().encode(
-    JSON.stringify({ format: BUNDLE_FORMAT, version: 1, ...bundle }),
+    JSON.stringify({ format: BUNDLE_FORMAT, version: 2, manifest, ...bundle }),
   );
   const ciphertext = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv },
@@ -221,7 +266,7 @@ async function encryptBundle(
   return JSON.stringify(envelope, null, 2);
 }
 
-/** 导出单个档案袋（成员 + 全部 10 张健康数据表的关联记录）。 */
+/** 导出单个档案袋（成员 + 全部 11 张健康数据表的关联记录）。 */
 export async function exportSinglePouchBackup(
   memberId: string,
   passphrase: string,
@@ -287,6 +332,7 @@ function readBundle(value: unknown): BackupBundle {
     feverMedLogs?: unknown;
     followUpPhotos?: unknown;
     medReconciliations?: unknown;
+    followUpDrafts?: unknown;
   };
   const members = filterRows<MemberPouch>(source.members).filter(
     (member) =>
@@ -299,6 +345,22 @@ function readBundle(value: unknown): BackupBundle {
   const byMember = <T extends { id: string; memberId: string }>(
     rows: unknown,
   ): T[] => filterRows<T>(rows).filter((row) => memberIds.has(row.memberId));
+
+  // 复诊诉求草稿以 memberId 为主键（无 id 字段），单独校验去重
+  const draftRows = (
+    Array.isArray(source.followUpDrafts) ? source.followUpDrafts : []
+  ).filter((row): row is FollowUpDraftRecord => {
+    if (!row || typeof row !== 'object') return false;
+    const draft = row as { memberId?: unknown; appeals?: unknown };
+    return (
+      typeof draft.memberId === 'string' &&
+      memberIds.has(draft.memberId) &&
+      Array.isArray(draft.appeals)
+    );
+  });
+  const followUpDrafts = [
+    ...new Map(draftRows.map((row) => [row.memberId, row])).values(),
+  ];
 
   return {
     members,
@@ -314,6 +376,7 @@ function readBundle(value: unknown): BackupBundle {
     medReconciliations: byMember<MedReconciliationRecord>(
       source.medReconciliations,
     ),
+    followUpDrafts,
   };
 }
 
@@ -368,6 +431,33 @@ export async function importBackup(
     throw new Error('备份中未找到可恢复的档案袋数据');
   }
 
+  // P0-4：新版备份（version 2）逐表条数核对；缺条在事务开始前显式报错，现有数据保持原样。
+  // 旧版备份（version 1）无 manifest，跳过核对（向后兼容）。
+  const meta = payload as { version?: unknown; manifest?: unknown };
+  let manifestVerified = false;
+  if (meta.version === 2) {
+    if (!meta.manifest || typeof meta.manifest !== 'object') {
+      throw new Error('备份缺少条数清单（manifest），文件可能已损坏，未导入任何数据');
+    }
+    const manifest = meta.manifest as Record<string, unknown>;
+    const mismatches: string[] = [];
+    for (const key of BACKUP_TABLE_KEYS) {
+      const expected = manifest[key];
+      const actual = bundle[key].length;
+      if (typeof expected !== 'number' || expected !== actual) {
+        mismatches.push(
+          `${TABLE_LABELS[key]}（清单 ${typeof expected === 'number' ? expected : '缺失'} 条，实际 ${actual} 条）`,
+        );
+      }
+    }
+    if (mismatches.length > 0) {
+      throw new Error(
+        `备份条数核对失败：${mismatches.join('、')}。未导入任何数据，现有数据保持原样`,
+      );
+    }
+    manifestVerified = true;
+  }
+
   return db.transaction(
     'rw',
     [
@@ -381,6 +471,7 @@ export async function importBackup(
       db.feverMedLogs,
       db.followUpPhotos,
       db.medReconciliations,
+      db.followUpDrafts,
     ],
     async () => {
       const members = await mergeRows(
@@ -433,6 +524,21 @@ export async function importBackup(
         (ids) => db.medReconciliations.bulkGet(ids),
         (items) => db.medReconciliations.bulkAdd(items),
       );
+      // 复诊诉求草稿以 memberId 为主键，非破坏合并（仅插入本机不存在的成员草稿）
+      let followUpDrafts: MergeResult = { added: 0, skipped: 0 };
+      if (bundle.followUpDrafts.length > 0) {
+        const existing = await db.followUpDrafts.bulkGet(
+          bundle.followUpDrafts.map((row) => row.memberId),
+        );
+        const missing = bundle.followUpDrafts.filter(
+          (_, index) => existing[index] == null,
+        );
+        if (missing.length > 0) await db.followUpDrafts.bulkAdd(missing);
+        followUpDrafts = {
+          added: missing.length,
+          skipped: bundle.followUpDrafts.length - missing.length,
+        };
+      }
       const parts = [
         members,
         visits,
@@ -444,12 +550,14 @@ export async function importBackup(
         feverMedLogs,
         followUpPhotos,
         medReconciliations,
+        followUpDrafts,
       ];
       return {
         scope: envelope.scope,
         createdAt: envelope.createdAt,
         added: parts.reduce((sum, part) => sum + part.added, 0),
         skipped: parts.reduce((sum, part) => sum + part.skipped, 0),
+        manifestVerified,
       };
     },
   );

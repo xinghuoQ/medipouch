@@ -1,5 +1,6 @@
 import type { InsertType, Table } from 'dexie';
 import { db } from '../db/dexieDb';
+import { migrateMedSlots } from '../engine/snapshotBuilder';
 import type {
   FeverMedLog,
   LabRecord,
@@ -886,6 +887,7 @@ const DATA_TABLES = [
   db.feverMedLogs,
   db.followUpPhotos,
   db.medReconciliations,
+  db.followUpDrafts,
 ] as const;
 
 function localDateStr(d: Date): string {
@@ -1341,6 +1343,12 @@ export async function seedDemoData(): Promise<void> {
 
       await enrichV3Data();
       await enrichV4Data();
+
+      // P0-3 存量迁移：频次「每日 N 次」但时段不足 N 的药补齐规范时段（幂等，不动打卡记录）
+      await db.medications.toCollection().modify((med) => {
+        const next = migrateMedSlots(med);
+        if (next) med.timeSlots = next;
+      });
 
       const current = await db.appSettings.get('seedVersion');
       if (current?.value === SEED_VERSION) return;

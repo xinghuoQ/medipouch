@@ -171,7 +171,9 @@ export default function SettingsDrawer({
       } else {
         const result = await importBackup(backupDialog.json, passphrase);
         setBackupNotice(
-          `导入成功：新增 ${result.added} 条记录，跳过 ${result.skipped} 条已存在（不覆盖现有数据）`,
+          `导入成功：新增 ${result.added} 条记录，跳过 ${result.skipped} 条已存在（不覆盖现有数据）${
+            result.manifestVerified ? '，11 张表条数核对一致' : '（旧版备份，无条数清单）'
+          }`,
         );
         await onMembersChanged();
       }
@@ -290,7 +292,7 @@ export default function SettingsDrawer({
           </h3>
           <p className="mt-1 text-[11px] leading-5 text-slate-500">
             把家人的健康档案加密打包带走：换手机、传给家人，输入同一密码即可安全恢复。
-            备份覆盖全部 10 张健康数据表（含症状、疫苗、退烧日志与复诊照片），不含
+            备份覆盖全部 11 张健康数据表（含症状、疫苗、退烧日志、复诊照片与复诊诉求），不含
             API Key 与应用设置。
           </p>
           <p className="mt-0.5 text-[10px] leading-4 text-slate-300">
@@ -455,7 +457,7 @@ export default function SettingsDrawer({
             数据管理
           </h3>
           <p className="mt-1 text-[11px] leading-5 text-slate-500">
-            所有数据仅保存在本机。建议先加密备份，再执行清空或恢复。
+            健康档案默认本地存储，规则校验与检索在本机运行；主动发起云端解读、问答或拍照识别时，按入口提示发送相应数据（含当前档案摘要与命中证据摘录）。建议先加密备份，再执行清空或恢复。
           </p>
           <div className="mt-3 grid grid-cols-2 gap-2">
             <button

@@ -81,6 +81,8 @@ export default function EnginePerspective({
   const [visits, setVisits] = useState<VisitRecord[]>([]);
   const [reconRecords, setReconRecords] = useState<MedReconciliationRecord[]>([]);
 
+  // P0-2：四表全部 liveQuery 订阅（含 V6-M2 对账表）——加药/停用/删除/恢复/打卡/
+  // 导入备份/清空数据后不刷新即重算，与左侧页面读同一份 IndexedDB 状态、同一套重算函数。
   useEffect(() => {
     if (!member) {
       setLabs([]);
@@ -89,33 +91,26 @@ export default function EnginePerspective({
       setReconRecords([]);
       return;
     }
-    let cancelled = false;
-    (async () => {
-      const [labList, medList, visitList] = await Promise.all([
+    const subscriptions = [
+      liveQuery(() =>
         db.labRecords.where('memberId').equals(member.id).toArray(),
+      ).subscribe({ next: setLabs, error: () => setLabs([]) }),
+      liveQuery(() =>
         db.medications.where('memberId').equals(member.id).toArray(),
+      ).subscribe({ next: setMeds, error: () => setMeds([]) }),
+      liveQuery(() =>
         db.visits.where('memberId').equals(member.id).toArray(),
-      ]);
-      if (cancelled) return;
-      setLabs(labList);
-      setMeds(medList);
-      setVisits(visitList);
-    })();
+      ).subscribe({ next: setVisits, error: () => setVisits([]) }),
+      liveQuery(() =>
+        db.medReconciliations.where('memberId').equals(member.id).toArray(),
+      ).subscribe({
+        next: setReconRecords,
+        error: () => setReconRecords([]),
+      }),
+    ];
     return () => {
-      cancelled = true;
+      for (const subscription of subscriptions) subscription.unsubscribe();
     };
-  }, [member]);
-
-  // V6-M2：对账确认实时联动（liveQuery 按成员订阅，切袋即重建，天然成员隔离）
-  useEffect(() => {
-    if (!member) return;
-    const subscription = liveQuery(() =>
-      db.medReconciliations.where('memberId').equals(member.id).toArray(),
-    ).subscribe({
-      next: (records) => setReconRecords(records),
-      error: () => setReconRecords([]),
-    });
-    return () => subscription.unsubscribe();
   }, [member]);
 
   const reconPairs = useMemo(
@@ -379,7 +374,10 @@ export default function EnginePerspective({
                     </div>
                     <div className="rounded-xl bg-slate-50 p-2.5 ring-1 ring-slate-200/60">
                       <p className="text-[10px] text-slate-400">今日待服</p>
-                      <p className="mt-0.5 text-lg font-bold text-slate-900">
+                      <p
+                        className="mt-0.5 text-lg font-bold text-slate-900"
+                        data-engine-pending={medStats?.pendingToday ?? 0}
+                      >
                         {medStats?.pendingToday ?? 0}
                         <span className="ml-1 text-[10px] font-medium text-slate-400">
                           次
@@ -462,6 +460,7 @@ export default function EnginePerspective({
                               {rule.label}
                             </span>
                             <span
+                              data-cdss-count={hits.length}
                               className={`text-[10px] font-bold ${
                                 ok ? 'text-emerald-700' : 'text-red-600'
                               }`}
@@ -622,7 +621,9 @@ export default function EnginePerspective({
                           >
                             {liveTrace.decision === 'refused_prescription'
                               ? '命中处方安全红线 → 已本地拦截，未触发模型生成'
-                              : `最高分 ${liveTrace.topScore.toFixed(2)} < 准入阈值 ${liveTrace.threshold.toFixed(2)} → 已拦截，未触发模型生成`}
+                              : liveTrace.decision === 'local_safety_template'
+                                ? '命中高风险联用警示 → 本地确定性安全模板，未调用云端模型'
+                                : `最高分 ${liveTrace.topScore.toFixed(2)} < 准入阈值 ${liveTrace.threshold.toFixed(2)} → 已拦截，未触发模型生成`}
                           </p>
                         )}
                         <div className="mt-1.5 space-y-1.5">

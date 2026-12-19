@@ -1,7 +1,8 @@
 /**
- * V6-M2 验收脚本：69 条断言（原 53 条临床边界 + M1 新增 6 条 + M2 新增 10 条对账引擎用例），
+ * 赛前收口验收脚本：88 条断言（原 76 条全部保留 + P0 修复新增 12 条：
+ * 频次解析/时段决议/存量迁移×4、停用排除 DDI/待服/饮食×3、停删恢复与实时同源落库源码收口×5），
  * 直接加载 src/engine/*.ts（Node >= 23.6 原生类型剥离）。
- * 运行：node scripts/verify_rules.mjs   DoD：退出码 0 且打印 69/69 PASS
+ * 运行：node scripts/verify_rules.mjs   DoD：退出码 0 且打印 88/88 PASS
  */
 import { registerHooks } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -45,7 +46,7 @@ const { evaluateAntipyreticGuard } = await import(
   '../src/engine/pediatricGuard.ts'
 );
 const { redactPii } = await import('../src/engine/pdfReportParser.ts');
-const { buildDeterministicSnapshot, computeMedStats, buildFollowUpSummary, resolveDefaultScene } = await import(
+const { buildDeterministicSnapshot, computeMedStats, buildFollowUpSummary, resolveDefaultScene, parseDailyDoses, slotsForDailyDoses, resolveTimeSlots, migrateMedSlots } = await import(
   '../src/engine/snapshotBuilder.ts'
 );
 const {
@@ -63,7 +64,7 @@ const {
   buildSourceFingerprint,
 } = await import('../src/engine/reconcileEngine.ts');
 
-const TOTAL = 69;
+const TOTAL = 88;
 let passed = 0;
 let failed = 0;
 function check(no, name, cond, detail = '') {
@@ -590,6 +591,166 @@ check(69, 'demoSeed 爸爸压氏达种子：medicare_import/非在服/2026-11-20
     && block.includes("startDate: '2026-11-20'")
     && seedSrc.includes("linkedMedIds: ['seed-v6-med-dad-yashida']")
     && seedSrc.includes("hospital: '社区卫生服务中心'");
+})());
+
+// ---------- 赛前收口：成人指南儿童硬过滤（浏览+召回）/ 高风险联用本地安全模板 ----------
+const dadAspirin = mkMed({ id: 'med_dad_asp', brandName: '拜阿司匹灵', genericName: '阿司匹林肠溶片', activeIngredients: ['阿司匹林'] });
+const dadAspirinSnapshot = buildDeterministicSnapshot(dad, dadLabs, [dadAmlodipine, dadMetformin, dadAspirin], NOW);
+const adultGuidelineIds = new Set(
+  guidelineDb.snippets
+    .filter((s) => s.population === 'adult' || s.population === 'senior')
+    .map((s) => s.id),
+);
+check(70, '宝宝（6岁）浏览过滤列表：零成人/老年慢病指南（含成人高血压 G001），儿科 G046 保留', (() => {
+  const browse = guidelineDb.snippets.filter((s) => isGuidelineEligibleForMember(s, 6, false));
+  return browse.every((s) => s.population !== 'adult' && s.population !== 'senior')
+    && !browse.some((s) => s.id === 'G001' || s.title.includes('成人高血压'))
+    && browse.some((s) => s.id === 'G046');
+})());
+check(71, '宝宝 RAG 召回（accepted+filtered）：成人高血压等成人慢病指南零出现', (() => {
+  const t1 = runTransparentRagPipeline('成人高血压诊断界值与家庭自测', babySnapshotM1);
+  const t2 = runTransparentRagPipeline('高血压的诊断界值是多少', babySnapshotM1);
+  const hits = [...t1.acceptedHits, ...t1.filteredHits, ...t2.acceptedHits, ...t2.filteredHits];
+  return hits.every((h) => !adultGuidelineIds.has(h.id));
+})());
+check(72, '爸爸在服阿司匹林问「发烧能吃布洛芬吗」→ local_safety_template：风险+双说明书角标+3问+未记录≠正常', (() => {
+  const trace = runTransparentRagPipeline('发烧能吃布洛芬吗', dadAspirinSnapshot);
+  const tpl = trace.safetyTemplate;
+  return trace.decision === 'local_safety_template'
+    && trace.promptContextPreview === ''
+    && Boolean(tpl) && tpl.risks.length > 0
+    && tpl.risks.some((r) => r.detail.includes('出血')
+      && r.citationTags.includes('[说明书:布洛芬]')
+      && r.citationTags.includes('[说明书:阿司匹林]'))
+    && tpl.followUpQuestions.length === 3
+    && tpl.missingRecordsDisclaimer.includes('不代表结果正常');
+})());
+check(73, '安全模板绝不推荐具体剂型（无缓释胶囊/缓释片等），refusalReason 声明未调用云端', (() => {
+  const trace = runTransparentRagPipeline('发烧能吃布洛芬吗', dadAspirinSnapshot);
+  const serialized = JSON.stringify(trace.safetyTemplate);
+  return !/缓释胶囊|缓释片|分散片|肠溶胶囊/.test(serialized)
+    && Boolean(trace.refusalReason?.includes('未调用云端模型'));
+})());
+check(74, '询问本人已在服药物（阿司匹林肠溶片怎么吃）不触发联用模板（无自我重复误报）', (() => {
+  const trace = runTransparentRagPipeline('阿司匹林肠溶片怎么吃', dadAspirinSnapshot);
+  return trace.decision !== 'local_safety_template';
+})());
+check(75, '宝宝青霉素过敏问「能吃阿莫西林吗」→ 过敏冲突本地模板（critical，0 云端上下文）', (() => {
+  const trace = runTransparentRagPipeline('能吃阿莫西林吗', babySnapshotM1);
+  return trace.decision === 'local_safety_template'
+    && trace.promptContextPreview === ''
+    && trace.safetyTemplate.risks.some((r) => r.title.includes('过敏冲突') && r.detail.includes('青霉素类'));
+})());
+
+check(76, '全站隐私边界收口：README/设置抽屉无绝对化承诺且统一文案在位，本地拒答卡保留 0 数据出域', (() => {
+  const readme = readFileSync(fileURLToPath(new URL('../README.md', import.meta.url)), 'utf8');
+  const settings = readFileSync(fileURLToPath(new URL('../src/components/SettingsDrawer.tsx', import.meta.url)), 'utf8');
+  const knowledge = readFileSync(fileURLToPath(new URL('../src/components/KnowledgeLookupModal.tsx', import.meta.url)), 'utf8');
+  const aiDrawer = readFileSync(fileURLToPath(new URL('../src/components/AiAssistantDrawer.tsx', import.meta.url)), 'utf8');
+  const unified = '健康档案默认本地存储，规则校验与检索在本机运行；主动发起云端解读、问答或拍照识别时，按入口提示发送相应数据（含当前档案摘要与命中证据摘录）。';
+  return !/绝不上传|0 数据出域|所有数据仅保存在本机|数据留在设备上/.test(readme)
+    && readme.includes(unified)
+    && !settings.includes('所有数据仅保存在本机') && settings.includes(unified)
+    && !knowledge.includes('0 数据出域')
+    && aiDrawer.includes('未调用云端大模型 · 0 数据出域');
+})());
+
+// ---------- P0 修复：频次解析 → N 时段 / 停用排除 / 实时同源与落库收口 ----------
+check(77, 'P0-3 parseDailyDoses：每日2次/每日 3 次/每日两次/每日1次 → 2/3/2/1；每日6次封顶4；必要时/空串 → null', (() => {
+  return parseDailyDoses('每日2次 早晚餐后') === 2
+    && parseDailyDoses('每日 3 次') === 3
+    && parseDailyDoses('每日两次') === 2
+    && parseDailyDoses('每日1次 早餐后') === 1
+    && parseDailyDoses('每日6次') === 4
+    && parseDailyDoses('必要时服用') === null
+    && parseDailyDoses('') === null;
+})());
+check(78, 'P0-3 slotsForDailyDoses：1=早；2=早+晚；3=早+午+晚；4=早+午+晚+睡前', (() => {
+  const j = (n) => slotsForDailyDoses(n).join(',');
+  return j(1) === 'morning' && j(2) === 'morning,evening'
+    && j(3) === 'morning,noon,evening' && j(4) === 'morning,noon,evening,bedtime';
+})());
+check(79, 'P0-3 resolveTimeSlots：PRN 恒 []；每日2次覆盖手选单早；不可解析保留手选；手选空默认早', (() => {
+  return resolveTimeSlots('每日2次', 'prn', ['morning']).length === 0
+    && resolveTimeSlots('每日2次 早晚餐后', 'regular', ['morning']).join(',') === 'morning,evening'
+    && resolveTimeSlots('遵医嘱', 'regular', ['noon', 'bedtime']).join(',') === 'noon,bedtime'
+    && resolveTimeSlots('', 'regular', []).join(',') === 'morning';
+})());
+check(80, 'P0-3 migrateMedSlots：每日2次仅早→补齐早晚且幂等；每日1次/时段已足/PRN 一律不动', (() => {
+  const legacy = mkMed({ id: 'med_legacy', frequency: '每日2次 早晚餐后', timeSlots: ['morning'] });
+  const first = migrateMedSlots(legacy);
+  const second = migrateMedSlots({ ...legacy, timeSlots: first });
+  const demo2 = mkMed({ id: 'med_demo2', frequency: '每日2次 早晚餐后', timeSlots: ['morning', 'evening'] });
+  const once = mkMed({ id: 'med_once', frequency: '每日1次 晚间', timeSlots: ['bedtime'] });
+  return first.join(',') === 'morning,evening' && second === null
+    && migrateMedSlots(demo2) === null && migrateMedSlots(once) === null
+    && migrateMedSlots({ ...legacy, scheduleType: 'prn', timeSlots: [] }) === null;
+})());
+check(81, 'P0-3 computeMedStats：每日2次双时段药 pendingToday=2、7天分母14；打卡后依从性按 N 次计', (() => {
+  const bid = mkMed({ id: 'med_bid', frequency: '每日2次', timeSlots: ['morning', 'evening'], startDate: '2026-12-04' });
+  const stats = computeMedStats([bid], NOW);
+  const dates7 = ['2026-12-04', '2026-12-05', '2026-12-06', '2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10'];
+  const withLogs = computeMedStats([{ ...bid, checkInLogs: logs(['morning', 'evening'], dates7) }], NOW);
+  return stats.pendingToday === 2 && stats.adherence === 0
+    && withLogs.adherence === 100 && withLogs.pendingToday === 0;
+})());
+check(82, 'P0-1 停用立即退出 DDI：阿司匹林+布洛芬(已停用) → 0 条；恢复在服 → DDI 重现', (() => {
+  const stopped = { ...ibuprofen, isActive: false, stoppedAt: NOW_ISO };
+  const afterStop = checkActiveMedications([aspirin, stopped], []);
+  const afterResume = checkActiveMedications([aspirin, { ...stopped, isActive: true, stoppedAt: undefined }], []);
+  return afterStop.length === 0 && afterResume.some((a) => a.type === 'ddi');
+})());
+check(83, 'P0-1 停用退出待服/依从性/饮食红线：快照 activeMedications 与 dietaryWarnings 均不含停用药', (() => {
+  const stoppedStatin = { ...statin, isActive: false, stoppedAt: NOW_ISO };
+  const stoppedBid = mkMed({ id: 'med_stop_bid', frequency: '每日2次', timeSlots: ['morning', 'evening'], isActive: false, stoppedAt: NOW_ISO });
+  const stats = computeMedStats([dadAmlodipine, stoppedBid], NOW);
+  const snap = buildDeterministicSnapshot(dad, dadLabs, [dadAmlodipine, stoppedStatin], NOW);
+  // dadAmlodipine 今日早上已打卡 → 待服 0；若停用药被误计入，待服会变 2
+  return stats.pendingToday === 0 && stats.takenToday === 1 && stats.regular.length === 1
+    && snap.activeMedications.length === 1
+    && !snap.dietaryWarnings.some((w) => w.drugNames.includes('立普妥'));
+})());
+check(84, 'P0-1/P0-3 源码收口：PouchDetail 停/删/恢复入口+确认框「删除后不可恢复」+改频次重建时段且不动 checkInLogs', (() => {
+  const src = readFileSync(fileURLToPath(new URL('../src/pages/PouchDetail.tsx', import.meta.url)), 'utf8');
+  return src.includes('data-med-stop={med.id}') && src.includes('data-med-delete={med.id}')
+    && src.includes('data-med-resume={med.id}') && src.includes('data-stopped-meds')
+    && src.includes('删除后不可恢复') && src.includes('data-med-delete-dialog')
+    && src.includes('resolveTimeSlots(') && src.includes('data-med-frequency')
+    && !/handleDeleteMed[\s\S]{0,400}checkInLogs/.test(src);
+})());
+check(85, 'P0-3 源码收口：CaptureFlow 保存走 resolveTimeSlots、频次输入即时预览；demoSeed 启动幂等迁移', (() => {
+  const capture = readFileSync(fileURLToPath(new URL('../src/pages/CaptureFlow.tsx', import.meta.url)), 'utf8');
+  const seed = readFileSync(fileURLToPath(new URL('../src/data/demoSeed.ts', import.meta.url)), 'utf8');
+  return capture.includes('timeSlots: resolveTimeSlots(')
+    && capture.includes('parseDailyDoses(frequency)') && capture.includes('slotsForDailyDoses(doses)')
+    && seed.includes('migrateMedSlots(med)') && seed.includes('db.followUpDrafts');
+})());
+check(86, 'P0-2 源码收口：透视台 meds/labs/visits/对账四表全部 liveQuery 订阅，与左侧同用 computeMedStats/checkActiveMedications', (() => {
+  const src = readFileSync(fileURLToPath(new URL('../src/components/EnginePerspective.tsx', import.meta.url)), 'utf8');
+  const live = (table) => new RegExp(`liveQuery\\(\\(\\) =>\\s*db\\.${table}\\.where`).test(src);
+  return live('medications') && live('labRecords') && live('visits') && live('medReconciliations')
+    && src.includes('computeMedStats(meds)') && src.includes('buildDeterministicSnapshot(member, labs, meds)')
+    && src.includes('data-engine-pending') && src.includes('data-cdss-count={hits.length}');
+})());
+check(87, 'P0-4 源码收口：dexie v5 followUpDrafts 表；HospitalHub 草稿落库+按成员恢复；备份 11 表+manifest 核对先于事务', (() => {
+  const dbSrc = readFileSync(fileURLToPath(new URL('../src/db/dexieDb.ts', import.meta.url)), 'utf8');
+  const hub = readFileSync(fileURLToPath(new URL('../src/pages/HospitalHub.tsx', import.meta.url)), 'utf8');
+  const backup = readFileSync(fileURLToPath(new URL('../src/engine/cryptoBackup.ts', import.meta.url)), 'utf8');
+  const mismatchIdx = backup.indexOf('备份条数核对失败');
+  const txIdx = backup.indexOf('return db.transaction(');
+  return dbSrc.includes("this.version(5).stores({") && dbSrc.includes("followUpDrafts: 'memberId'")
+    && hub.includes('db.followUpDrafts.put(') && hub.includes('db.followUpDrafts.get(memberId)')
+    && backup.includes('followUpDrafts: FollowUpDraftRecord[]')
+    && backup.includes('version: 2, manifest') && backup.includes('manifestVerified')
+    && mismatchIdx > 0 && txIdx > mismatchIdx;
+})());
+check(88, 'P0-4 文案收口：设置抽屉「11 张健康数据表（含…复诊诉求）」；旧版 version 1 信封仍可解析（向后兼容）', (() => {
+  const settings = readFileSync(fileURLToPath(new URL('../src/components/SettingsDrawer.tsx', import.meta.url)), 'utf8');
+  const backup = readFileSync(fileURLToPath(new URL('../src/engine/cryptoBackup.ts', import.meta.url)), 'utf8');
+  return settings.includes('11 张健康数据表') && settings.includes('复诊诉求')
+    && !settings.includes('10 张健康数据表')
+    && backup.includes('candidate.version !== 1')
+    && backup.includes('旧版备份（version 1）无 manifest，跳过核对');
 })());
 
 console.log('----------------------------------------');

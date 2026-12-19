@@ -84,6 +84,58 @@ export function computeMedStats(
   };
 }
 
+/* ================= P0-3：频次文本 → 打卡时段 ================= */
+
+const CN_DOSE_NUM: Record<string, number> = {
+  一: 1,
+  二: 2,
+  两: 2,
+  三: 3,
+  四: 4,
+};
+
+/** 解析「每日 N 次」（支持阿拉伯数字与一/二/两/三/四）；无法解析返回 null，超过 4 按 4。 */
+export function parseDailyDoses(frequency: string): number | null {
+  const match = frequency.match(/每[日天]\s*([0-9]+|[一二两三四])\s*次/);
+  if (!match) return null;
+  const raw = match[1];
+  const doses = /^[0-9]+$/.test(raw) ? Number(raw) : (CN_DOSE_NUM[raw] ?? 0);
+  if (!Number.isFinite(doses) || doses <= 0) return null;
+  return Math.min(doses, 4);
+}
+
+/** 每日 N 次的规范时段：1=早；2=早+晚；3=早+午+晚；4=早+午+晚+睡前。 */
+export function slotsForDailyDoses(
+  doses: number,
+): MedicationRecord['timeSlots'] {
+  if (doses >= 4) return ['morning', 'noon', 'evening', 'bedtime'];
+  if (doses === 3) return ['morning', 'noon', 'evening'];
+  if (doses === 2) return ['morning', 'evening'];
+  return ['morning'];
+}
+
+/** 保存/改频次时的时段决议：PRN 无时段；频次可解析优先，否则用手选（空则默认早上）。 */
+export function resolveTimeSlots(
+  frequency: string,
+  scheduleType: 'regular' | 'prn',
+  selected: MedicationRecord['timeSlots'],
+): MedicationRecord['timeSlots'] {
+  if (scheduleType === 'prn') return [];
+  const doses = parseDailyDoses(frequency);
+  if (doses != null) return slotsForDailyDoses(doses);
+  return selected.length > 0 ? [...selected] : ['morning'];
+}
+
+/** 存量迁移：仅当频次可解析为每日 N 次且现有定时时段数 < N 时补齐；幂等（时段数已足则不动）。 */
+export function migrateMedSlots(
+  med: Pick<MedicationRecord, 'scheduleType' | 'frequency' | 'timeSlots'>,
+): MedicationRecord['timeSlots'] | null {
+  if (med.scheduleType !== 'regular') return null;
+  const doses = parseDailyDoses(med.frequency);
+  if (doses == null || doses <= med.timeSlots.length) return null;
+  return slotsForDailyDoses(doses);
+}
+
 /**
  * 聚合三层确定性规则为 DeterministicSnapshot（单一事实来源）。
  * UI 徽章与 LLM 上下文均消费此快照，LLM 不参与任何判定计算。

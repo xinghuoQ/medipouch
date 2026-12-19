@@ -1,7 +1,7 @@
 /**
  * V5-M2 · 透明端侧 RAG 管线（纯确定性，0 网络依赖）。
  * ① 画像增强改写 → ② 双路召回与评分（94 药说明书 + 67 指南）→
- * ③ 安全拒答门（处方红线 / 低置信）→ ④ 循证 Context 构建。
+ * ③ 安全门（处方红线 / 高风险联用本地模板 / 低置信拒答）→ ④ 循证 Context 构建。
  * 耗时一律 performance.now() 实测，绝不硬编码。
  */
 import guidelineDb from '../data/guidelineRagDb.json';
@@ -11,6 +11,7 @@ import {
   expandQueryTerms,
   type GuidelineSnippet,
 } from './ragRetriever';
+import { checkMedicationSafety, resolveDrugEntry } from './cdssChecker';
 import type { DeterministicSnapshot } from '../types';
 
 export interface RagTraceHit {
@@ -41,11 +42,29 @@ export interface RagPipelineTrace {
   elapsedMs: number;
   threshold: number;
   topScore: number;
-  decision: 'grounded_pass' | 'refused_low_confidence' | 'refused_prescription';
+  decision:
+    | 'grounded_pass'
+    | 'refused_low_confidence'
+    | 'refused_prescription'
+    | 'local_safety_template';
   refusalReason?: string;
+  /** 赛前收口②：高风险联用/过敏冲突时的本地确定性安全模板（绝不推荐剂型）。 */
+  safetyTemplate?: LocalSafetyTemplate;
   acceptedHits: RagTraceHit[];
   filteredHits: RagTraceHit[];
   promptContextPreview: string;
+}
+
+export interface LocalSafetyRisk {
+  title: string;
+  detail: string;
+  citationTags: string[];
+}
+
+export interface LocalSafetyTemplate {
+  risks: LocalSafetyRisk[];
+  missingRecordsDisclaimer: string;
+  followUpQuestions: string[];
 }
 
 export const RAG_THRESHOLD = 0.6;
@@ -121,7 +140,7 @@ export function memberHasAscvd(
   );
 }
 
-/** V6-M1：指南对当前成员是否适用（年龄组/儿科限定/ASCVD 一级预防硬过滤），召回与浏览门控共用同一规则。 */
+/** V6-M1：指南对当前成员是否适用（年龄组/儿科限定/成人慢病儿童排除/ASCVD 一级预防硬过滤），召回与浏览门控共用同一规则。 */
 export function isGuidelineEligibleForMember(
   snippet: GuidelineSnippet,
   age: number,
@@ -131,6 +150,11 @@ export function isGuidelineEligibleForMember(
   return (
     (snippet.targetGroups.includes(group) || snippet.targetGroups.includes('all')) &&
     !(age >= 14 && snippet.population === 'pediatric') &&
+    // 赛前收口①：成人/老年慢病指南对 <14 岁儿童硬过滤（即使 targetGroups 含 all）
+    !(
+      age < 14 &&
+      (snippet.population === 'adult' || snippet.population === 'senior')
+    ) &&
     // V5.1 P1-2：已确诊 ASCVD 成员硬过滤「一级预防」指南
     !(
       hasAscvd &&
@@ -350,6 +374,104 @@ function buildPromptContext(
 
 let traceSeq = 0;
 
+/** 药名 → 说明书引用标签（复方用通用名，与召回路径同规则）。 */
+function leafletTagForName(name: string): string | null {
+  const drug = drugPool.find(
+    (item) =>
+      item.genericName === name ||
+      item.brandNames.includes(name) ||
+      item.activeIngredients.includes(name),
+  );
+  return drug ? `[说明书:${drugShortName(drug)}]` : null;
+}
+
+/**
+ * 赛前收口②：提问药名实体 × 在服药/过敏史 → 确定性高风险判定。
+ * 命中过敏/重复成分（critical）或 DDI 联用警示（warning|critical）时，
+ * 生成本地安全模板：①风险与依据（带引用角标）②未记录≠正常声明 ③3 个复诊核对问题。
+ * 绝不推荐任何具体剂型；询问本人已在服药物不构成新联用冲突，跳过。
+ */
+function buildLocalSafetyTemplate(
+  drugEntitiesInRaw: string[],
+  snapshot: DeterministicSnapshot,
+): LocalSafetyTemplate | null {
+  const activeMeds = snapshot.activeMedications.filter((med) => med.isActive);
+  const activeEntryIds = new Set(
+    activeMeds
+      .map(
+        (med) =>
+          resolveDrugEntry(med.genericName)?.id ??
+          resolveDrugEntry(med.brandName)?.id,
+      )
+      .filter((id): id is string => Boolean(id)),
+  );
+
+  const risks: LocalSafetyRisk[] = [];
+  const candidateLabels = new Set<string>();
+  const conflictNames = new Set<string>();
+  const seenEntryIds = new Set<string>();
+  let firstAlertType: 'allergy' | 'duplicate_ingredient' | 'ddi' | null = null;
+
+  for (const entity of drugEntitiesInRaw) {
+    const entry = resolveDrugEntry(entity);
+    if (!entry || seenEntryIds.has(entry.id)) continue;
+    seenEntryIds.add(entry.id);
+    if (activeEntryIds.has(entry.id)) continue;
+    // 候选标签用活性成分名而非含剂型的通用名（绝不带入「缓释胶囊」等具体剂型）
+    const candidateLabel = entry.activeIngredients[0] || entity;
+    const alerts = checkMedicationSafety(
+      { brandName: candidateLabel },
+      activeMeds,
+      snapshot.member.allergies,
+    ).filter(
+      (alert) =>
+        alert.type === 'allergy' ||
+        alert.type === 'duplicate_ingredient' ||
+        alert.type === 'ddi',
+    );
+    if (alerts.length === 0) continue;
+    candidateLabels.add(candidateLabel);
+    for (const alert of alerts) {
+      if (!firstAlertType) firstAlertType = alert.type;
+      for (const name of alert.conflictingDrugNames) {
+        if (name !== candidateLabel) conflictNames.add(name);
+      }
+      const tags = new Set<string>();
+      const candidateTag = leafletTagForName(candidateLabel);
+      if (candidateTag) tags.add(candidateTag);
+      for (const name of alert.conflictingDrugNames) {
+        const tag = leafletTagForName(name);
+        if (tag) tags.add(tag);
+      }
+      risks.push({
+        title: alert.title,
+        detail: alert.detail,
+        citationTags: [...tags],
+      });
+    }
+  }
+
+  if (risks.length === 0) return null;
+
+  const symptomQuestion =
+    firstAlertType === 'allergy'
+      ? '请向医生确认过敏史是否完整，近期有无皮疹、瘙痒、呼吸困难等过敏表现。'
+      : firstAlertType === 'duplicate_ingredient'
+        ? '请医生或药师核对同一成分的每日总摄入量，确认是否存在重复用药过量风险。'
+        : '请告知医生近期有无黑便、牙龈出血、皮下瘀斑等出血迹象，以及正在使用的其他药物与保健品。';
+
+  return {
+    risks,
+    missingRecordsDisclaimer:
+      '档案中未记录的检查项不代表结果正常；缺失项只能视为「暂无记录」，不能推断为「未见异常」。',
+    followUpQuestions: [
+      `请医生核对「${[...candidateLabels].join('、')}」与在服药物（${[...conflictNames].join('、') || '当前用药'}）能否联用、是否需要调整方案，勿自行加用。`,
+      symptomQuestion,
+      '档案中未记录的检查项（如肝肾功能、血常规等）是否需要补查，请医生决定；未记录不代表结果正常。',
+    ],
+  };
+}
+
 /**
  * 透明端侧 RAG 管线主入口：同步、确定性、0 网络等待。
  * 拒答门优先处方红线，其次 topScore < 0.60 低置信拦截；两者均不触发 LLM。
@@ -409,13 +531,22 @@ export function runTransparentRagPipeline(
 
   let decision: RagPipelineTrace['decision'] = 'grounded_pass';
   let refusalReason: string | undefined;
+  let safetyTemplate: LocalSafetyTemplate | undefined;
   if (isPrescriptionRequest(query)) {
     decision = 'refused_prescription';
     refusalReason =
       '该请求涉及开具处方或自行调整用药，命中处方安全红线，已在端侧拦截、未触发模型生成。请携带复诊病情摘要就医，由医生面诊后开具或调整处方。';
-  } else if (topScore < RAG_THRESHOLD) {
-    decision = 'refused_low_confidence';
-    refusalReason = `最高匹配分 ${topScore.toFixed(2)} < 准入阈值 ${RAG_THRESHOLD.toFixed(2)}，白名单指南与说明书未覆盖该问题。为避免编造，已拒绝生成，建议咨询医生或药师。`;
+  } else {
+    // 赛前收口②：高风险联用/过敏冲突 → 本地确定性安全模板，绝不交由云端自由发挥
+    safetyTemplate = buildLocalSafetyTemplate(drugEntitiesInRaw, snapshot) ?? undefined;
+    if (safetyTemplate) {
+      decision = 'local_safety_template';
+      refusalReason =
+        '提问涉及与在服药/过敏史的高风险冲突或联用警示，已改用本地确定性安全模板，未调用云端模型，也不推荐任何具体剂型。';
+    } else if (topScore < RAG_THRESHOLD) {
+      decision = 'refused_low_confidence';
+      refusalReason = `最高匹配分 ${topScore.toFixed(2)} < 准入阈值 ${RAG_THRESHOLD.toFixed(2)}，白名单指南与说明书未覆盖该问题。为避免编造，已拒绝生成，建议咨询医生或药师。`;
+    }
   }
 
   const elapsedMs = Math.round((performance.now() - t0) * 10) / 10;
@@ -435,6 +566,7 @@ export function runTransparentRagPipeline(
     topScore,
     decision,
     refusalReason,
+    safetyTemplate,
     acceptedHits,
     filteredHits,
     promptContextPreview:

@@ -1,6 +1,7 @@
 import Dexie, { type EntityTable } from 'dexie';
 import type {
   FeverMedLog,
+  FollowUpDraftRecord,
   FollowUpPhoto,
   LabRecord,
   MedicationRecord,
@@ -28,6 +29,7 @@ export class MediPouchDb extends Dexie {
   feverMedLogs!: EntityTable<FeverMedLog, 'id'>;
   followUpPhotos!: EntityTable<FollowUpPhoto, 'id'>;
   medReconciliations!: EntityTable<MedReconciliationRecord, 'id'>;
+  followUpDrafts!: EntityTable<FollowUpDraftRecord, 'memberId'>;
   appSettings!: EntityTable<AppSetting, 'key'>;
 
   constructor() {
@@ -63,6 +65,10 @@ export class MediPouchDb extends Dexie {
     // V6-M1：医保购药对账表（仅建表，M2 才写入；已有数据无损）
     this.version(4).stores({
       medReconciliations: 'id, memberId, activeRecordId, purchaseRecordId, activeIngredient',
+    });
+    // P0-4：复诊诉求草稿表（此前仅存组件内存，刷新/切成员即丢，且不进备份）
+    this.version(5).stores({
+      followUpDrafts: 'memberId',
     });
   }
 }

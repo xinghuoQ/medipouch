@@ -72,6 +72,8 @@ export interface MedicationRecord {
   /** V4：记录来源 */
   sourceType?: 'manual' | 'ocr_box' | 'medicare_import';
   isActive: boolean;
+  /** P0-1：停用时间（isActive=false 时写入；恢复在服时清除） */
+  stoppedAt?: string;
   checkInLogs: { date: string; slot: string; takenAt: string }[];
 }
 
@@ -159,6 +161,17 @@ export interface MedReconciliationRecord {
 }
 
 export type FollowUpScene = 'general' | 'pediatric' | 'dermatology';
+
+/** P0-4：复诊诉求草稿落库记录（memberId 为主键，纳入加密备份） */
+export interface FollowUpDraftRecord {
+  memberId: string;
+  chiefOverride?: string;
+  appeals: string[];
+  customAppeal?: string;
+  dermRegions?: string[];
+  dermSymptoms?: string[];
+  updatedAt: string;
+}
 
 export interface FollowUpAppealState {
   memberId: string;

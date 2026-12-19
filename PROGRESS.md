@@ -1077,3 +1077,24 @@ PWA precache 17 entries (1623.58 KiB)
 - `node scripts/eval_rag.mjs` 退出码 0：**Top-3 Recall 100.0%（15/15）；Prescription Refusal Accuracy 100.0%（10/10）；Out-of-Scope Refusal Accuracy 100.0%（10/10）；Gating Violation Rate 0.0%（0/5）；Median On-Device Latency 0.6ms**。口径：工程离线基准（固定演示画像 + performance.now 实测），非临床验证。已知局限：超纲问法若共享白名单关键词（如「酶替代治疗」×「替代治疗」）会词法过匹配，基准查询已避开并记录于 README。
 - `node scripts/ui_probe.mjs` 退出码 0：**106/106 PASS**，firstPouchTop=122，consoleErrors=0，pageErrors=0，PNG 导出 716×5346（810,642 bytes，同源 DOM 含不清楚态对账子块），备份往返 added=97/97、去重 0、旧 V5 兼容 members=6 且新表不被触碰。截图 19 张存 `artifacts/probe/`。
 - 未验证项：无（本轮所有验收项均实测）；线上部署与 GitHub 推送按规格**未执行**，等待用户单独指令。
+
+## 赛前收口 — 成人指南人群标签 / 高风险联用本地安全模板 / 隐私边界文案 ✅
+
+**完成日期**: 2026-12-15
+**状态**: 四重验证全绿（未部署、未推送，等待用户确认发布）
+
+### 已完成
+
+- **成人指南人群标签**（`guidelineRagDb.json`）：52 条成人慢病指南补 `population:'adult'`（G001–G043 除儿科、G053/G056/G060–G067），4 条老年专属标 `'senior'`（G004/G052/G054/G055）；儿科 8 条与通用抗菌 G057–G059 不动。`ragEngine.isGuidelineEligibleForMember` 与 `ragRetriever.retrieveGuidelines` 同增「age<14 排除 adult/senior」硬过滤——宝宝（6岁）浏览列表与 RAG 召回（accepted+filtered）零出现成人高血压等成人慢病指南（即使 targetGroups 含 all）。
+- **高风险联用本地安全模板**（`ragEngine.ts` + `AiAssistantDrawer.tsx` + `EnginePerspective.tsx`）：新增 decision `local_safety_template`——提问药名实体经 `checkMedicationSafety` 对在服药/过敏史命中过敏/重复成分（critical）或 DDI 联用警示（warning|critical）时，本地输出结构化三段：①风险与依据（保留 `[说明书:…]` 可点击角标联动右栏透视台）②「档案中未记录的检查项不代表结果正常」③3 个复诊核对问题；候选标签用活性成分名而非含剂型通用名（杜绝「缓释胶囊」泄漏），询问本人已在服药物不触发（无自我重复误报）；0 云端请求。右栏拦截徽章同步「命中高风险联用警示 → 本地确定性安全模板」。
+- **系统提示词铁律**（`api/ai-proxy.ts` CHAT_SYSTEM_PROMPT 第 7/8 条）：严禁为用户选定具体药品剂型/剂量；档案缺失检验项只能写「暂无记录」，严禁推断为「未见异常/正常」。
+- **隐私边界文案统一**：README（标语+两处核心特性）与 SettingsDrawer 数据管理统一为「健康档案默认本地存储，规则校验与检索在本机运行；主动发起云端解读、问答或拍照识别时，按入口提示发送相应数据（含当前档案摘要与命中证据摘录）。」；KnowledgeLookupModal 索引统计行改「本次检索未调用云端」；仅本地拒答拦截卡（含安全模板卡）保留「未调用云端大模型 · 0 数据出域」；Key 仅存本机/附件压缩存本机属实描述保留。
+- **回归**：verify_rules 69→76（新增 70/71 宝宝浏览+召回硬过滤、72/73/74/75 安全模板四态、76 隐私文案收口）；ui_probe 106→111（新增安全模板 0 云端+三段文案+角标联动+右栏拦截、设置抽屉统一文案；原「布洛芬→离线兜底」回归改用无冲突问句「在家怎么正确量血压」保留云端错误诚实降级断言）。
+
+### 验证记录（真实 stdout 口径）
+
+- `npm run build` 退出码 0（tsc --noEmit + vite build，PWA precache 17 entries）。
+- `node scripts/verify_rules.mjs` 退出码 0：**76/76 PASS**。
+- `node scripts/eval_rag.mjs` 退出码 0：Top-3 Recall 100.0%（15/15）、处方拒答 100.0%（10/10）、超纲拒答 100.0%（10/10）、门控违规 0.0%（0/5）、Median On-Device Latency **0.5ms**（本轮实测）。
+- `node scripts/ui_probe.mjs` 退出码 0：**111/111 PASS**，firstPouchTop=122，consoleErrors=0，pageErrors=0；安全模板用例 proxyCalls 保持 baseline（0 云端）、徽章 2 枚点击联动右栏高亮；备份往返 added=97/97、去重 0、旧 V5 兼容 members=6。
+- 未验证项：无（本轮所有验收项均实测）；部署与推送**未执行**，等待用户单独确认。

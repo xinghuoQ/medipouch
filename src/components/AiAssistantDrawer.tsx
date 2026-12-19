@@ -670,9 +670,72 @@ export default function AiAssistantDrawer({
     </div>
   );
 
+  /** 赛前收口②：高风险联用本地确定性安全模板卡（0 云端调用，绝不推荐剂型）。 */
+  const renderSafetyTemplateCard = (trace: RagPipelineTrace) => {
+    const template = trace.safetyTemplate;
+    if (!template) return renderRefusalCard(trace);
+    return (
+      <div
+        data-safety-template-card
+        role="alert"
+        className="rounded-xl bg-red-50 p-3 ring-1 ring-red-200"
+      >
+        <p className="flex items-center gap-1.5 text-sm font-semibold text-red-700">
+          <ShieldAlert size={15} className="shrink-0" />
+          命中高风险联用警示 · 本地安全模板
+        </p>
+        <p className="mt-2 text-xs font-semibold text-red-700">
+          ① 命中的风险与依据
+        </p>
+        <div className="mt-1 space-y-1.5">
+          {template.risks.map((risk, index) => (
+            <div
+              key={`${risk.title}-${index}`}
+              className="rounded-lg bg-white p-2.5 ring-1 ring-red-100"
+            >
+              <p className="text-xs font-semibold text-slate-800">{risk.title}</p>
+              <p className="mt-1 text-xs leading-5 text-slate-600">
+                {renderInline(risk.detail, trace)}
+                {risk.citationTags.map((tag) => {
+                  const hit = resolveHit(tag, trace);
+                  return hit ? (
+                    <span key={tag} className="ml-1">
+                      {renderHitBadge(hit)}
+                    </span>
+                  ) : null;
+                })}
+              </p>
+            </div>
+          ))}
+        </div>
+        <p className="mt-2 rounded-lg bg-amber-50 px-2.5 py-2 text-[11px] leading-4 text-amber-800 ring-1 ring-amber-200">
+          ② {template.missingRecordsDisclaimer}
+        </p>
+        <div className="mt-2 rounded-lg bg-white p-2.5 ring-1 ring-red-100">
+          <p className="text-xs font-semibold text-slate-800">
+            ③ 建议复诊核对的 3 个具体问题
+          </p>
+          <ol className="mt-1 list-decimal space-y-1 pl-4 text-xs leading-5 text-slate-600">
+            {template.followUpQuestions.map((question, index) => (
+              <li key={index}>{question}</li>
+            ))}
+          </ol>
+        </div>
+        <p className="mt-1.5 text-[10px] text-red-400">
+          未调用云端大模型 · 0 数据出域 · 端侧耗时 {trace.elapsedMs.toFixed(1)}ms ·
+          不推荐任何具体剂型
+        </p>
+      </div>
+    );
+  };
+
   const renderAssistantBody = (msg: DrawerMessage) => {
     const trace = msg.trace;
-    if (msg.refused && trace) return renderRefusalCard(trace);
+    if (msg.refused && trace) {
+      return trace.decision === 'local_safety_template'
+        ? renderSafetyTemplateCard(trace)
+        : renderRefusalCard(trace);
+    }
     if (msg.offline && !msg.text) return renderOfflineCard(msg);
     return (
       <>

@@ -17,6 +17,12 @@
  *    (Node webcrypto decrypt -> clear all -> UI import restore -> dedup re-import -> legacy V5 fixture)
  *  - V6-M2: reconciliation card 4-state flow + reload persistence + summary/PNG same-DOM sync
  *    + right-pane evidence block + member isolation (mom/baby no card)
+ *  - Pre-final: high-risk combo local safety template (0 cloud calls, citation sync)
+ *    + unified privacy boundary wording in settings drawer
+ *  - P0-1: 在服药卡「停用 / 删除 / 恢复在服」入口 + 已停用区 + 删除确认框（写明药名与不可恢复）
+ *  - P0-2: 右侧透视台与左侧页面同源实时重算（加药/打卡/停用/恢复/删除/清空/导入，全部未刷新断言）
+ *  - P0-3: 每日 N 次 → N 个打卡时段、改频次重建、存量迁移幂等（刷新 3 次不重复不丢失）
+ *  - P0-4: 复诊诉求进加密备份 + payload v2 manifest 逐表核对 + 旧版兼容 + 错密码/条数不符显式报错
  *  - Screenshots saved to artifacts/probe/
  */
 import { spawn } from 'node:child_process';
@@ -32,6 +38,11 @@ const PORT = 4173;
 const BASE = `http://localhost:${PORT}`;
 const MOBILE = { width: 390, height: 844 };
 const DESKTOP = { width: 1280, height: 800 };
+
+/** P0 验收用构造数据（均为测试数据，非真实用药/复诊内容）。 */
+const APPEAL_TEXT = '测试：布洛芬与阿司匹林能否同服，需间隔多久？';
+const TEST_MED_BRAND = '布洛芬缓释胶囊（测试）';
+const LEGACY_MED_BRAND = '迁移测试药（每日2次仅1时段）';
 
 const results = [];
 let failures = 0;
@@ -89,11 +100,22 @@ async function launchBrowser() {
 function wireErrors(page) {
   const consoleErrors = [];
   const pageErrors = [];
+  const requestFailures = [];
+  const badResponses = [];
   page.on('console', (msg) => {
     if (msg.type() === 'error') consoleErrors.push(msg.text());
   });
   page.on('pageerror', (err) => pageErrors.push(String(err)));
-  return { consoleErrors, pageErrors };
+  // 路径7：同时监听网络面板（失败请求 + 4xx/5xx 响应）
+  page.on('requestfailed', (req) => {
+    requestFailures.push(
+      `${req.method()} ${req.url()} — ${req.failure()?.errorText ?? 'failed'}`,
+    );
+  });
+  page.on('response', (res) => {
+    if (res.status() >= 400) badResponses.push(`${res.status()} ${res.url()}`);
+  });
+  return { consoleErrors, pageErrors, requestFailures, badResponses };
 }
 
 async function assertNoOverflow(page, label) {
@@ -121,6 +143,7 @@ async function waitForShelf(page) {
 const HEALTH_TABLES = [
   'members', 'visits', 'labRecords', 'medications', 'vitals',
   'symptoms', 'vaccines', 'feverMedLogs', 'followUpPhotos', 'medReconciliations',
+  'followUpDrafts',
 ];
 
 /** Node webcrypto 按应用同款 PBKDF2(150k)+AES-GCM 解密备份 envelope。 */
@@ -163,7 +186,7 @@ async function encryptLegacyFixture(bundle, passphrase) {
   };
 }
 
-/** 直接读 IndexedDB 统计 10 张健康表行数（绕过 UI，验证真实落盘）。 */
+/** 直接读 IndexedDB 统计 11 张健康表行数（绕过 UI，验证真实落盘）。 */
 async function readTableCounts(page) {
   return page.evaluate((tables) => new Promise((resolve) => {
     const req = indexedDB.open('medipouch');
@@ -187,6 +210,56 @@ async function readTableCounts(page) {
     };
     req.onerror = () => resolve(null);
   }), HEALTH_TABLES);
+}
+
+/** 直接读 IndexedDB 取某成员全部用药记录（绕过 UI，验证停用/删除/打卡真实落盘）。 */
+async function readMemberMeds(page, memberId) {
+  return page.evaluate((mid) => new Promise((resolve) => {
+    const req = indexedDB.open('medipouch');
+    req.onsuccess = () => {
+      const idb = req.result;
+      const getAll = idb.transaction('medications', 'readonly').objectStore('medications').getAll();
+      getAll.onsuccess = () => {
+        const rows = getAll.result.filter((row) => row.memberId === mid);
+        idb.close();
+        resolve(rows);
+      };
+      getAll.onerror = () => { idb.close(); resolve([]); };
+    };
+    req.onerror = () => resolve([]);
+  }), memberId);
+}
+
+/** 直接读 IndexedDB 取某成员复诊诉求草稿（P0-4 落库校验）。 */
+async function readDraft(page, memberId) {
+  return page.evaluate((mid) => new Promise((resolve) => {
+    const req = indexedDB.open('medipouch');
+    req.onsuccess = () => {
+      const idb = req.result;
+      const get = idb.transaction('followUpDrafts', 'readonly').objectStore('followUpDrafts').get(mid);
+      get.onsuccess = () => { const row = get.result ?? null; idb.close(); resolve(row); };
+      get.onerror = () => { idb.close(); resolve(null); };
+    };
+    req.onerror = () => resolve(null);
+  }), memberId);
+}
+
+/** 直接读 IndexedDB 统计某成员退烧用药日志条数（验证被拦截记录不落库）。 */
+async function countFeverLogs(page, memberId) {
+  return page.evaluate((mid) => new Promise((resolve) => {
+    const req = indexedDB.open('medipouch');
+    req.onsuccess = () => {
+      const idb = req.result;
+      const getAll = idb.transaction('feverMedLogs', 'readonly').objectStore('feverMedLogs').getAll();
+      getAll.onsuccess = () => {
+        const count = getAll.result.filter((row) => row.memberId === mid).length;
+        idb.close();
+        resolve(count);
+      };
+      getAll.onerror = () => { idb.close(); resolve(-1); };
+    };
+    req.onerror = () => resolve(-1);
+  }), memberId);
 }
 
 async function gotoHospitalSummary(page) {
@@ -214,7 +287,7 @@ async function main() {
     });
     const page = await context.newPage();
     page.setDefaultTimeout(15000);
-    const { consoleErrors, pageErrors } = wireErrors(page);
+    const { consoleErrors, pageErrors, requestFailures, badResponses } = wireErrors(page);
 
     // ---------- 1. ShelfHome (390x844) ----------
     await page.goto(`${BASE}/`, { waitUntil: 'domcontentloaded' });
@@ -408,6 +481,34 @@ async function main() {
     );
     await assertNoOverflow(page, 'PouchDetail 在吃药 390');
     await page.screenshot({ path: path.join(ARTIFACTS, '09_dad_dietary_390.png') });
+
+    // P0-1 移动端：药卡「停用 / 删除」入口一眼可见 + 删除确认框 390 无横向溢出（只开框不执行）
+    const firstCardButtons = await page
+      .locator('li:has([data-med-stop])')
+      .first()
+      .locator('button')
+      .allInnerTexts();
+    check(
+      'P0-1 在服药卡直接提供「停用」「删除」入口（非长按/滑动隐藏）',
+      firstCardButtons.some((text) => text.includes('停用')) &&
+        firstCardButtons.some((text) => text.includes('删除')),
+      firstCardButtons.join('|').replace(/\s+/g, ' '),
+    );
+    await page.locator('[data-med-delete]').first().click();
+    await page.locator('[data-med-delete-dialog]').waitFor({ state: 'visible' });
+    const mobileDialogText = await page.locator('[data-med-delete-dialog]').innerText();
+    check(
+      'P0-1 删除确认框写明药名与「删除后不可恢复」并提示改用停用',
+      mobileDialogText.includes('删除后不可恢复') &&
+        mobileDialogText.includes('停用') &&
+        /删除「.+」？/.test(mobileDialogText),
+      mobileDialogText.replace(/\s+/g, ' ').slice(0, 70),
+    );
+    await assertNoOverflow(page, '删除确认框 390');
+    await page.screenshot({ path: path.join(ARTIFACTS, '09b_delete_dialog_390.png') });
+    await page.locator('[data-med-delete-cancel]').click();
+    await page.locator('[data-med-delete-dialog]').waitFor({ state: 'detached' });
+    check('P0-1 取消删除后药品仍在（不误删）', (await page.locator('[data-med-delete]').count()) > 0);
     await page.getByRole('button', { name: '看病时间轴', exact: true }).click();
     await page.locator('[data-timeline-switch]').getByRole('button', { name: '症状日记' }).click();
     await page.getByRole('heading', { name: '症状日记' }).waitFor({ state: 'visible' });
@@ -440,6 +541,31 @@ async function main() {
     );
     await assertNoOverflow(page, 'PouchDetail 宝宝 390');
     await page.screenshot({ path: path.join(ARTIFACTS, '10_baby_pediatric_390.png') });
+
+    // 锁死项回归：宝宝布洛芬间隔锁硬拦截（390 弹窗无横向溢出，次数不增加）
+    const babyLogsBefore = await countFeverLogs(page, 'm_baby');
+    await page.getByRole('button', { name: '记录服用布洛芬' }).click();
+    const blockModal = page.getByRole('alertdialog', { name: '退烧药过量拦截' });
+    await blockModal.waitFor({ state: 'visible' });
+    const blockText = await blockModal.innerText();
+    check(
+      '锁死项 宝宝布洛芬间隔锁硬拦截文案（不足 6 小时 + 还需等待 + 严禁叠加）',
+      blockText.includes('暂不能服用布洛芬') &&
+        blockText.includes('不足 6 小时') &&
+        blockText.includes('还需等待') &&
+        blockText.includes('切勿与含相同成分的复方感冒药叠加使用'),
+      blockText.replace(/\s+/g, ' ').slice(0, 90),
+    );
+    const babyLogsAfter = await countFeverLogs(page, 'm_baby');
+    check(
+      '锁死项 被拦截的记录不落库（退烧日志条数不变）',
+      babyLogsAfter === babyLogsBefore,
+      `logs=${babyLogsBefore}→${babyLogsAfter}`,
+    );
+    await assertNoOverflow(page, '退烧拦截弹窗 390');
+    await page.screenshot({ path: path.join(ARTIFACTS, '10b_baby_block_modal_390.png') });
+    await blockModal.getByRole('button', { name: '我知道了' }).click();
+    await blockModal.waitFor({ state: 'detached' });
 
     // V5-M1：宝宝身高生长曲线 6 点端到端连续（单一路径、无断线）
     await page.getByRole('button', { name: '体检与指标', exact: true }).click();
@@ -544,6 +670,113 @@ async function main() {
     );
     await assertNoOverflow(page, '指南库 390');
     await page.screenshot({ path: path.join(ARTIFACTS, '18_guideline_rag_390.png') });
+    await page.locator('[data-knowledge-modal]').getByRole('button', { name: '关闭', exact: true }).click();
+    await page.locator('[data-knowledge-modal]').waitFor({ state: 'detached' });
+
+    // ---------- 3e. 总复测路径 3/4：查药详情·库外空态·库内药 + 奶奶分层与趋势图 + 指南搜阿司匹林 0 条 ----------
+    await page.locator('[data-knowledge-open]').click();
+    await page.locator('[data-knowledge-modal]').waitFor({ state: 'visible' });
+
+    // 路径4：搜「络活喜」详情完整
+    await page.locator('[data-drug-search]').fill('络活喜');
+    const amlodipineItem = page
+      .locator('[data-drug-item]')
+      .filter({ hasText: '络活喜' })
+      .first();
+    await amlodipineItem.waitFor({ state: 'visible', timeout: 5000 });
+    await amlodipineItem.click();
+    const drugDetailText = await page.locator('[data-knowledge-modal]').innerText();
+    check(
+      '路径4 查药「络活喜」详情完整（通用名/商品名/成分/用法说明/一键核对）',
+      drugDetailText.includes('苯磺酸氨氯地平片') &&
+        drugDetailText.includes('络活喜') &&
+        drugDetailText.includes('氨氯地平') &&
+        drugDetailText.includes('参考用法说明') &&
+        drugDetailText.includes('说明书常见用法') &&
+        drugDetailText.includes('用药安全一键核对'),
+      drugDetailText.replace(/\s+/g, ' ').slice(0, 90),
+    );
+    await assertNoOverflow(page, '查药详情 390');
+    await page.screenshot({ path: path.join(ARTIFACTS, '11b_drug_detail_390.png') });
+    await page.getByRole('button', { name: '返回药品列表' }).click();
+
+    // 路径4：白名单外「司美格鲁肽」空态清晰、无误导推荐
+    await page.locator('[data-drug-search]').fill('司美格鲁肽');
+    await page
+      .getByText('未找到匹配药品，试试通用名、外观或症状关键词')
+      .first()
+      .waitFor({ state: 'visible', timeout: 5000 });
+    const emptyItemCount = await page.locator('[data-drug-item]').count();
+    check(
+      '路径4 库外药「司美格鲁肽」空态清晰且不推荐任何药品',
+      emptyItemCount === 0 && (await page.locator('[data-safety-check]').count()) === 0,
+      `items=${emptyItemCount}`,
+    );
+    await page.screenshot({ path: path.join(ARTIFACTS, '11c_drug_empty_390.png') });
+
+    // 路径4：蒙脱石散（思密达）库内确有，不当库外药处理
+    await page.locator('[data-drug-search]').fill('蒙脱石散');
+    await page.locator('[data-drug-item]').first().waitFor({ state: 'visible', timeout: 5000 });
+    const smectaCount = await page.locator('[data-drug-item]').count();
+    check(
+      '路径4「蒙脱石散」在规则库内（不按库外药处理）',
+      smectaCount >= 1,
+      `items=${smectaCount}`,
+    );
+    await page.locator('[data-knowledge-modal]').getByRole('button', { name: '关闭', exact: true }).click();
+    await page.locator('[data-knowledge-modal]').waitFor({ state: 'detached' });
+
+    // 路径3：奶奶页 在服药物 + 饮食高危红线/日常注意分层 + 糖化血红蛋白趋势图
+    await page.locator('[data-pouch-card]').filter({ hasText: '奶奶' }).click();
+    await page.getByText('看病时间轴', { exact: true }).waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: '在吃什么药', exact: true }).click();
+    await page.getByText('⚠️ 长辈服药饮食与行为禁忌').waitFor({ state: 'visible' });
+    const grandmaMedsText = await page.locator('body').innerText();
+    check(
+      '路径3 奶奶在服药物 + 饮食高危红线/日常注意两层分组',
+      grandmaMedsText.includes('拜阿司匹灵') &&
+        grandmaMedsText.includes('🔴 高危红线') &&
+        grandmaMedsText.includes('🟡 日常注意'),
+    );
+    await assertNoOverflow(page, 'PouchDetail 奶奶 390');
+    await page.screenshot({ path: path.join(ARTIFACTS, '09c_grandma_meds_390.png') });
+    await page.getByRole('button', { name: '体检与指标', exact: true }).click();
+    const hba1cRow = page.getByRole('button').filter({ hasText: '糖化血红蛋白' }).first();
+    await hba1cRow.waitFor({ state: 'visible', timeout: 5000 });
+    await hba1cRow.click();
+    const chartDialog = page.getByRole('dialog', { name: /趋势图/ });
+    await chartDialog.waitFor({ state: 'visible', timeout: 5000 });
+    await chartDialog.locator('.recharts-line-curve').first().waitFor({ state: 'visible' });
+    const hba1cInfo = await chartDialog.evaluate((el) => ({
+      curves: el.querySelectorAll('.recharts-line-curve').length,
+      dots: el.querySelectorAll('.recharts-line-dots circle').length,
+      text: el.textContent ?? '',
+    }));
+    check(
+      '路径3 奶奶糖化血红蛋白趋势图正常渲染（3 次记录折线）',
+      hba1cInfo.curves >= 1 && hba1cInfo.dots >= 3 && hba1cInfo.text.includes('糖化血红蛋白'),
+      `curves=${hba1cInfo.curves} dots=${hba1cInfo.dots}`,
+    );
+    await assertNoOverflow(page, '趋势图弹窗 390');
+    await page.screenshot({ path: path.join(ARTIFACTS, '15b_grandma_hba1c_390.png') });
+    await chartDialog.getByRole('button', { name: '关闭趋势图' }).click();
+    await chartDialog.waitFor({ state: 'detached' });
+    await page.getByRole('button', { name: '返回档案架' }).first().click();
+    await waitForShelf(page);
+
+    // 路径3：奶奶视角指南库搜「阿司匹林」为 0 条（一级预防已排除，不加回）
+    await page.locator('[data-knowledge-open]').click();
+    await page.locator('[data-knowledge-modal]').waitFor({ state: 'visible' });
+    await page.locator('[data-knowledge-modal]').getByRole('button', { name: '医学指南库', exact: true }).click();
+    await page.locator('[data-knowledge-modal]').getByRole('button', { name: '奶奶', exact: true }).click();
+    await page.locator('[data-guide-search]').fill('阿司匹林');
+    await page
+      .getByText('未找到匹配指南，换个关键词试试')
+      .waitFor({ state: 'visible', timeout: 5000 });
+    check(
+      '路径3 奶奶视角指南库搜「阿司匹林」为 0 条（一级预防已排除）',
+      (await page.locator('[data-guide-item]').count()) === 0,
+    );
     await page.locator('[data-knowledge-modal]').getByRole('button', { name: '关闭', exact: true }).click();
     await page.locator('[data-knowledge-modal]').waitFor({ state: 'detached' });
 
@@ -843,6 +1076,16 @@ async function main() {
       pngBytes > 20000 && pngWidth >= 700 && pngHeight >= 1200,
       `bytes=${pngBytes} size=${pngWidth}x${pngHeight}`,
     );
+    // 路径5：长图无截断 —— 导出像素高度（÷2）应覆盖整张摘要卡，仅少导出时隐藏的工具栏
+    const summaryCardBox = await page.locator('[data-summary-card]').boundingBox();
+    const exportedCssHeight = pngHeight / 2;
+    check(
+      '路径5 长图无截断：导出高度覆盖整张摘要卡（仅少导出时隐藏的工具栏）',
+      Boolean(summaryCardBox) &&
+        exportedCssHeight <= summaryCardBox.height + 4 &&
+        exportedCssHeight >= summaryCardBox.height - 140,
+      `exported=${exportedCssHeight} dom=${summaryCardBox?.height}`,
+    );
     const pngReconDom = await page
       .locator('[data-summary-card] [data-recon-summary]')
       .innerText();
@@ -871,6 +1114,11 @@ async function main() {
       'V6-M2 宝宝摘要无对账子块（仅爸爸有跨源差异）',
       !babySummaryCardText.includes('用药差异核对'),
     );
+    check(
+      'P0-4 草稿按成员隔离：宝宝摘要不串出爸爸的身体图/诉求草稿',
+      (await page.locator('[data-summary-card] [data-derm-body-map]').count()) === 0 &&
+        !babySummaryCardText.includes('近两周晨起头晕，血压波动'),
+    );
     const pediatricBannerBg = await page
       .locator('[data-summary-banner]')
       .evaluate((el) => getComputedStyle(el).backgroundColor);
@@ -890,8 +1138,8 @@ async function main() {
       generalBannerBg,
     );
     check(
-      'V5 切回爸爸后编辑草稿复位（身体图移除）',
-      (await page.locator('[data-summary-card] [data-derm-body-map]').count()) === 0,
+      'P0-4 切回爸爸后按成员恢复本人草稿（身体图随草稿恢复，不再因切成员丢失）',
+      (await page.locator('[data-summary-card] [data-derm-body-map]').count()) === 1,
     );
 
     // ---------- 6. 1280x800 wide-screen engine perspective ----------
@@ -1024,7 +1272,45 @@ async function main() {
     );
     await page.screenshot({ path: path.join(ARTIFACTS, '16_ai_refusal_1280.png') });
 
+    // 赛前收口②：爸爸在服阿司匹林问布洛芬 → 本地确定性安全模板（0 云端调用）
     await aiDialog.getByLabel('健康问题输入框').fill('发烧能吃布洛芬吗？');
+    await aiDialog.getByRole('button', { name: '发送问题' }).click();
+    await aiDialog.locator('[data-safety-template-card]').waitFor({ state: 'visible', timeout: 5000 });
+    const safetyText = await aiDialog.locator('[data-safety-template-card]').innerText();
+    check(
+      '赛前收口② 高风险联用本地安全模板：风险+未记录≠正常+3问，0 云端调用、无剂型推荐',
+      safetyText.includes('① 命中的风险与依据') &&
+        safetyText.includes('出血') &&
+        safetyText.includes('② 档案中未记录的检查项不代表结果正常') &&
+        safetyText.includes('③ 建议复诊核对的 3 个具体问题') &&
+        !safetyText.includes('缓释胶囊') &&
+        proxyCalls === callsBeforeChip,
+      `proxyCalls=${proxyCalls} baseline=${callsBeforeChip}`,
+    );
+    const safetyIntercept = await page.locator('[data-rag-intercept]').innerText();
+    check(
+      '赛前收口② 右栏拦截徽章同步：高风险联用警示 → 本地安全模板',
+      safetyIntercept.includes('高风险联用警示') && safetyIntercept.includes('未调用云端模型'),
+      safetyIntercept.replace(/\s+/g, ' ').slice(0, 60),
+    );
+    const safetyBadges = await aiDialog
+      .locator('[data-safety-template-card] [data-citation-badge]')
+      .count();
+    check('赛前收口② 安全模板含可点击说明书引用徽章（≥2）', safetyBadges >= 2, `badges=${safetyBadges}`);
+    await aiDialog.locator('[data-safety-template-card] [data-citation-badge]').first().click();
+    const safetyFocused = await page
+      .waitForFunction(
+        () => Boolean(document.querySelector('[data-evidence-card].ring-teal-400')),
+        null,
+        { timeout: 5000 },
+      )
+      .then(() => true)
+      .catch(() => false);
+    check('赛前收口② 安全模板引用点击 → 右栏证据卡高亮联动', safetyFocused);
+    await page.screenshot({ path: path.join(ARTIFACTS, '16b_ai_safety_template_1280.png') });
+
+    // V5 回归保留：无冲突问句 → 云端错误立即诚实离线兜底（不挂起）
+    await aiDialog.getByLabel('健康问题输入框').fill('在家怎么正确量血压');
     await aiDialog.getByRole('button', { name: '发送问题' }).click();
     await aiDialog.locator('[data-offline-card]').waitFor({ state: 'visible', timeout: 10000 });
     const offlineText = await aiDialog.locator('[data-offline-card]').innerText();
@@ -1066,17 +1352,491 @@ async function main() {
       `member=${babyEngineMember.replace(/\s+/g, ' ')} trackers=${babyTrackerCount}`,
     );
 
-    // ---------- 6d. V6-M1: 加密备份 10 表全量往返 ----------
-    await page.getByRole('button', { name: '返回档案架' }).first().click();
+    // ---------- 6e. P0-1 / P0-2 / P0-3：停用·删除·恢复 + 透视台实时同源 + 每日 N 次时段 ----------
+    // 本节全部断言在「未刷新」状态下读取左侧页面与右侧透视台（liveQuery 同源重算）
+    const readLeftDdi = async () => {
+      const loc = page.locator('[data-med-safety]');
+      if ((await loc.count()) === 0) return 0;
+      return Number(await loc.first().getAttribute('data-ddi-count'));
+    };
+    const readRightDdi = async () =>
+      Number(
+        await page
+          .locator('[data-cdss-rule="ddi"] [data-cdss-count]')
+          .first()
+          .getAttribute('data-cdss-count'),
+      );
+    const readRightPending = async () =>
+      Number(
+        await page
+          .locator('[data-engine-pending]')
+          .first()
+          .getAttribute('data-engine-pending'),
+      );
+    const readLeftPending = async () => {
+      const text = await page.locator('body').innerText();
+      const match = text.match(/还有 (\d+) 个时段待服药/);
+      return match ? Number(match[1]) : 0;
+    };
+    const waitEngine = async (ddi, pending) =>
+      page
+        .waitForFunction(
+          ({ expectedDdi, expectedPending }) => {
+            const ddiEl = document.querySelector('[data-cdss-rule="ddi"] [data-cdss-count]');
+            const pendingEl = document.querySelector('[data-engine-pending]');
+            if (!ddiEl || !pendingEl) return false;
+            return (
+              Number(ddiEl.getAttribute('data-cdss-count')) === expectedDdi &&
+              Number(pendingEl.getAttribute('data-engine-pending')) === expectedPending
+            );
+          },
+          { expectedDdi: ddi, expectedPending: pending },
+          { timeout: 5000 },
+        )
+        .then(() => true)
+        .catch(() => false);
+    const activeCard = (brand) =>
+      page.locator('li:has([data-med-stop])').filter({ hasText: brand });
+    const stoppedCard = (brand) =>
+      page.locator('[data-stopped-meds] li').filter({ hasText: brand });
+    const slotButtons = (brand) => activeCard(brand).locator('button[aria-pressed]');
+    const backToShelf = async () => {
+      await page.getByRole('button', { name: '返回档案架' }).first().click();
+      await waitForShelf(page);
+    };
+    const openDadMeds = async () => {
+      await page.locator('[data-pouch-card]').filter({ hasText: '爸爸' }).click();
+      await page.getByText('看病时间轴', { exact: true }).waitFor({ state: 'visible' });
+      await page.getByRole('button', { name: '在吃什么药', exact: true }).click();
+    };
+    const fillManualMed = async ({ brand, generic, ingredient, dosage, frequency }) => {
+      await backToShelf();
+      await page.locator('nav[aria-label="主导航"] button').nth(1).click();
+      await page
+        .getByText('拍照 / 上传化验单或体检 PDF', { exact: true })
+        .waitFor({ state: 'visible' });
+      await page.getByRole('button', { name: '跳过拍照，手动录入' }).click();
+      await page.getByRole('button', { name: '药盒信息' }).click();
+      await page.getByPlaceholder('如 络活喜').fill(brand);
+      await page.getByPlaceholder('如 苯磺酸氨氯地平片').fill(generic);
+      await page.getByPlaceholder('如 氨氯地平').fill(ingredient);
+      await page.getByPlaceholder('5mg 每次1片').fill(dosage);
+      await page.locator('[data-drug-frequency]').fill(frequency);
+    };
+    const saveManualMed = async () => {
+      await page.getByRole('button', { name: '核对无误，存入档案袋' }).click();
+      await page.getByText('看病时间轴', { exact: true }).waitFor({ state: 'visible', timeout: 15000 });
+      await page.getByRole('button', { name: '在吃什么药', exact: true }).click();
+    };
+
+    await backToShelf();
+    await openDadMeds();
+    const baseLeftDdi = await readLeftDdi();
+    const baseRightDdi = await readRightDdi();
+    const baseLeftPending = await readLeftPending();
+    const baseRightPending = await readRightPending();
+    check(
+      'P0-2 基线同源：左 DDI=右 DDI、左今日待服=右今日待服',
+      baseLeftDdi === baseRightDdi && baseLeftPending === baseRightPending,
+      `left(ddi=${baseLeftDdi},pending=${baseLeftPending}) right(ddi=${baseRightDdi},pending=${baseRightPending})`,
+    );
+
+    // 加药（每日 2 次）：录入表单时段预览即时同步为 早+晚
+    await fillManualMed({
+      brand: TEST_MED_BRAND,
+      generic: '布洛芬缓释胶囊',
+      ingredient: '布洛芬',
+      dosage: '0.3g 每次1粒',
+      frequency: '每日2次',
+    });
+    const formMorning = await page.locator('[data-slot="morning"]').getAttribute('aria-pressed');
+    const formNoon = await page.locator('[data-slot="noon"]').getAttribute('aria-pressed');
+    const formEvening = await page.locator('[data-slot="evening"]').getAttribute('aria-pressed');
+    check(
+      'P0-3 录入「每日2次」即时预览 早+晚 两个时段（不含中午）',
+      formMorning === 'true' && formEvening === 'true' && formNoon === 'false',
+      `morning=${formMorning} noon=${formNoon} evening=${formEvening}`,
+    );
+    await saveManualMed();
+
+    const addedOk = await waitEngine(baseLeftDdi + 1, baseLeftPending + 2);
+    const addLeftDdi = await readLeftDdi();
+    const addRightDdi = await readRightDdi();
+    const addLeftPending = await readLeftPending();
+    const addRightPending = await readRightPending();
+    check(
+      'P0-2 加药后不刷新：左 DDI 命中 1 条 = 右透视台 DDI 1 条',
+      addedOk && addLeftDdi === baseLeftDdi + 1 && addRightDdi === addLeftDdi,
+      `left=${addLeftDdi} right=${addRightDdi} base=${baseLeftDdi}`,
+    );
+    check(
+      'P0-2 加药后不刷新：左今日待服 = 右今日待服 = 基线+2',
+      addLeftPending === baseLeftPending + 2 && addRightPending === addLeftPending,
+      `left=${addLeftPending} right=${addRightPending} base=${baseLeftPending}`,
+    );
+    const dadSafetyText = await page.locator('[data-med-safety]').innerText();
+    check(
+      '锁死项 爸爸布洛芬+阿司匹林 DDI 红框与「勿自行停药/换药」口径',
+      dadSafetyText.includes('布洛芬') &&
+        dadSafetyText.includes('阿司匹林') &&
+        dadSafetyText.includes('勿自行停药/换药'),
+      dadSafetyText.replace(/\s+/g, ' ').slice(0, 90),
+    );
+    const addedSlots = await slotButtons(TEST_MED_BRAND).count();
+    check(
+      'P0-3 新增每日2次药卡渲染 早+晚 2 个打卡时段',
+      addedSlots === 2,
+      `slots=${addedSlots}`,
+    );
+    await page.screenshot({ path: path.join(ARTIFACTS, '20_p0_add_med_live_1280.png') });
+    // 同屏补证：把左侧「今日待服」卡片滚入视口，与右侧透视台同屏比对（未刷新）
+    await page.getByText('近 7 天服药率').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(ARTIFACTS, '20b_p0_pending_live_1280.png') });
+    await page.locator('[data-med-safety]').scrollIntoViewIfNeeded();
+
+    // 记录服药（打卡早时段）：左右待服同步 -1
+    await slotButtons(TEST_MED_BRAND).first().click();
+    const checkedOk = await waitEngine(addLeftDdi, addLeftPending - 1);
+    const afterCheckLeft = await readLeftPending();
+    const afterCheckRight = await readRightPending();
+    check(
+      'P0-2 记录服药后不刷新：左右今日待服同步 -1',
+      checkedOk && afterCheckLeft === addLeftPending - 1 && afterCheckRight === afterCheckLeft,
+      `left=${afterCheckLeft} right=${afterCheckRight}`,
+    );
+    const testMedId = await activeCard(TEST_MED_BRAND)
+      .locator('[data-med-stop]')
+      .getAttribute('data-med-stop');
+    const testMedRow = (await readMemberMeds(page, 'm_dad')).find((row) => row.id === testMedId);
+    check(
+      'P0-3 打卡记录真实落库（今日早时段 1 条）',
+      Boolean(testMedRow) &&
+        testMedRow.checkInLogs.length === 1 &&
+        testMedRow.checkInLogs[0].slot === 'morning',
+      `logs=${testMedRow?.checkInLogs?.length ?? 'n/a'}`,
+    );
+
+    // 改频次 2→1→2：时段数 2→1→2，已打卡记录保留
+    await page.locator(`[data-med-efficacy-edit="${testMedId}"]`).click();
+    await page.locator('[data-med-efficacy-form]').waitFor({ state: 'visible' });
+    const preview2 = await page.locator('[data-med-slot-preview]').innerText();
+    await page.locator('[data-med-frequency]').fill('每日1次');
+    const preview1 = await page.locator('[data-med-slot-preview]').innerText();
+    await page.locator('[data-efficacy-save]').click();
+    await page.locator('[data-med-efficacy-form]').waitFor({ state: 'detached' });
+    const slotsAfter1 = await slotButtons(TEST_MED_BRAND).count();
+    const pendingAfter1Left = await readLeftPending();
+    const pendingAfter1Right = await readRightPending();
+    check(
+      'P0-3 改频次 2→1：时段数 2→1、左右待服同步 -1',
+      preview2.includes('早上、晚上') &&
+        preview1.includes('早上') &&
+        !preview1.includes('晚上') &&
+        slotsAfter1 === 1 &&
+        pendingAfter1Left === afterCheckLeft - 1 &&
+        pendingAfter1Right === pendingAfter1Left,
+      `preview2=${preview2} preview1=${preview1} slots=${slotsAfter1} left=${pendingAfter1Left} right=${pendingAfter1Right}`,
+    );
+    await page.locator(`[data-med-efficacy-edit="${testMedId}"]`).click();
+    await page.locator('[data-med-efficacy-form]').waitFor({ state: 'visible' });
+    await page.locator('[data-med-frequency]').fill('每日2次');
+    await page.locator('[data-efficacy-save]').click();
+    await page.locator('[data-med-efficacy-form]').waitFor({ state: 'detached' });
+    const slotsAfter2 = await slotButtons(TEST_MED_BRAND).count();
+    const rowAfter2 = (await readMemberMeds(page, 'm_dad')).find((row) => row.id === testMedId);
+    check(
+      'P0-3 改回每日2次：时段数 1→2、已打卡记录未被改写或删除',
+      slotsAfter2 === 2 &&
+        rowAfter2?.checkInLogs?.length === 1 &&
+        rowAfter2?.timeSlots?.length === 2,
+      `slots=${slotsAfter2} logs=${rowAfter2?.checkInLogs?.length ?? 'n/a'}`,
+    );
+
+    // 停用：不刷新 → DDI 红框消失、待服回到基线、进入已停用区
+    await activeCard(TEST_MED_BRAND).locator('[data-med-stop]').click();
+    await stoppedCard(TEST_MED_BRAND).first().waitFor({ state: 'visible' });
+    const stopOk = await waitEngine(baseLeftDdi, baseLeftPending);
+    const stopLeftDdi = await readLeftDdi();
+    const stopRightDdi = await readRightDdi();
+    const stopLeftPending = await readLeftPending();
+    const stopRightPending = await readRightPending();
+    const stoppedText = await page.locator('[data-stopped-meds]').innerText();
+    check(
+      'P0-1 停用后不刷新：左 DDI 红框消失且 = 右透视台',
+      stopOk && stopLeftDdi === baseLeftDdi && stopRightDdi === stopLeftDdi,
+      `left=${stopLeftDdi} right=${stopRightDdi} base=${baseLeftDdi}`,
+    );
+    check(
+      'P0-1 停用后不刷新：今日待服回到基线、左右一致、药卡移出在服列表',
+      stopLeftPending === baseLeftPending &&
+        stopRightPending === stopLeftPending &&
+        (await activeCard(TEST_MED_BRAND).count()) === 0,
+      `left=${stopLeftPending} right=${stopRightPending} base=${baseLeftPending}`,
+    );
+    check(
+      'P0-1 已停用区标注药名与「已停用」+ 不参与 DDI/待服/服药率说明',
+      stoppedText.includes(TEST_MED_BRAND) &&
+        stoppedText.includes('已停用') &&
+        stoppedText.includes('不参与 DDI'),
+      stoppedText.replace(/\s+/g, ' ').slice(0, 90),
+    );
+    await page.screenshot({ path: path.join(ARTIFACTS, '21_p0_stop_live_1280.png') });
+
+    // 恢复在服：不刷新 → DDI 红框重新出现
+    await stoppedCard(TEST_MED_BRAND).locator('[data-med-resume]').click();
+    await activeCard(TEST_MED_BRAND).first().waitFor({ state: 'visible' });
+    const resumeOk = await waitEngine(baseLeftDdi + 1, baseLeftPending + 1);
+    const resumeLeftDdi = await readLeftDdi();
+    const resumeRightDdi = await readRightDdi();
+    check(
+      'P0-1 恢复在服后不刷新：DDI 红框重新出现且左右一致',
+      resumeOk && resumeLeftDdi === baseLeftDdi + 1 && resumeRightDdi === resumeLeftDdi,
+      `left=${resumeLeftDdi} right=${resumeRightDdi}`,
+    );
+
+    // 删除（误录）：确认框写明药名与不可恢复 → 药卡/DDI/排程全部消失
+    await activeCard(TEST_MED_BRAND).locator('[data-med-delete]').click();
+    await page.locator('[data-med-delete-dialog]').waitFor({ state: 'visible' });
+    const dialogText = await page.locator('[data-med-delete-dialog]').innerText();
+    check(
+      'P0-1 删除确认框写明药名与「删除后不可恢复」',
+      dialogText.includes(TEST_MED_BRAND) && dialogText.includes('删除后不可恢复'),
+      dialogText.replace(/\s+/g, ' ').slice(0, 70),
+    );
+    await page.locator('[data-med-delete-confirm]').click();
+    await page.locator('[data-med-delete-dialog]').waitFor({ state: 'detached' });
+    const delOk = await waitEngine(baseLeftDdi, baseLeftPending);
+    const delLeftDdi = await readLeftDdi();
+    const delRightDdi = await readRightDdi();
+    const delLeftPending = await readLeftPending();
+    check(
+      'P0-1 删除后不刷新：药卡/DDI/排程全部消失且左右一致',
+      delOk &&
+        delLeftDdi === baseLeftDdi &&
+        delRightDdi === delLeftDdi &&
+        delLeftPending === baseLeftPending &&
+        (await activeCard(TEST_MED_BRAND).count()) === 0,
+      `left(ddi=${delLeftDdi},pending=${delLeftPending}) right(ddi=${delRightDdi})`,
+    );
+
+    // 刷新后状态保持
+    await page.reload({ waitUntil: 'domcontentloaded' });
     await waitForShelf(page);
+    await openDadMeds();
+    const medsAfterReload = await readMemberMeds(page, 'm_dad');
+    check(
+      'P0-1 删除后刷新：药品不回来（UI 与 IndexedDB 均无）',
+      (await activeCard(TEST_MED_BRAND).count()) === 0 &&
+        !medsAfterReload.some((row) => row.brandName === TEST_MED_BRAND),
+    );
+
+    // 停用再恢复一种原有药：历史打卡与就诊记录不被删除
+    const amlodipineBefore = medsAfterReload.find((row) => row.brandName === '络活喜');
+    const visitsBefore = (await readTableCounts(page))?.visits ?? -1;
+    await activeCard('络活喜').locator('[data-med-stop]').click();
+    await stoppedCard('络活喜').first().waitFor({ state: 'visible' });
+    const amlodipineStopped = (await readMemberMeds(page, 'm_dad')).find(
+      (row) => row.brandName === '络活喜',
+    );
+    await stoppedCard('络活喜').locator('[data-med-resume]').click();
+    await activeCard('络活喜').first().waitFor({ state: 'visible' });
+    const amlodipineAfter = (await readMemberMeds(page, 'm_dad')).find(
+      (row) => row.brandName === '络活喜',
+    );
+    const visitsAfter = (await readTableCounts(page))?.visits ?? -2;
+    check(
+      'P0-1 停用再恢复原有药：历史打卡与就诊记录未被删除',
+      amlodipineBefore.checkInLogs.length > 0 &&
+        amlodipineStopped.isActive === false &&
+        amlodipineAfter.isActive === true &&
+        amlodipineAfter.checkInLogs.length === amlodipineBefore.checkInLogs.length &&
+        visitsAfter === visitsBefore,
+      `logs=${amlodipineAfter.checkInLogs.length}/${amlodipineBefore.checkInLogs.length} visits=${visitsAfter}/${visitsBefore}`,
+    );
+
+    // P0-3 存量迁移：注入「每日2次但仅 1 时段」的存量药 → 启动迁移补齐且幂等（刷新 3 次）
+    await page.evaluate(() => new Promise((resolve) => {
+      const req = indexedDB.open('medipouch');
+      req.onsuccess = () => {
+        const idb = req.result;
+        const tx = idb.transaction('medications', 'readwrite');
+        tx.objectStore('medications').put({
+          id: 'probe-legacy-2x',
+          memberId: 'm_dad',
+          brandName: '迁移测试药（每日2次仅1时段）',
+          genericName: '迁移测试药',
+          activeIngredients: ['维生素C'],
+          dosage: '1片',
+          frequency: '每日2次',
+          scheduleType: 'regular',
+          timeSlots: ['morning'],
+          startDate: '2026-01-01',
+          isActive: true,
+          checkInLogs: [],
+        });
+        tx.oncomplete = () => { idb.close(); resolve(true); };
+        tx.onerror = () => { idb.close(); resolve(false); };
+      };
+      req.onerror = () => resolve(false);
+    }));
+    const slotCounts = [];
+    for (let round = 0; round < 3; round += 1) {
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await waitForShelf(page);
+      await openDadMeds();
+      slotCounts.push({
+        legacy: await slotButtons(LEGACY_MED_BRAND).count(),
+        metformin: await slotButtons('格华止').count(),
+      });
+    }
+    check(
+      'P0-3 存量迁移：每日2次仅1时段的药自动补齐为 2 时段，刷新 3 次不重复不丢失',
+      slotCounts.every((item) => item.legacy === 2 && item.metformin === 2),
+      JSON.stringify(slotCounts),
+    );
+    await activeCard(LEGACY_MED_BRAND).locator('[data-med-delete]').click();
+    await page.locator('[data-med-delete-dialog]').waitFor({ state: 'visible' });
+    await page.locator('[data-med-delete-confirm]').click();
+    await page.locator('[data-med-delete-dialog]').waitFor({ state: 'detached' });
+    check(
+      'P0-1 迁移测试药经删除入口清理（不污染后续备份基线）',
+      (await activeCard(LEGACY_MED_BRAND).count()) === 0,
+    );
+
+    // 宝宝：被拦截的记录 → 透视台次数不增加（未刷新）
+    await backToShelf();
+    await page.locator('[data-pouch-card]').filter({ hasText: '宝宝' }).click();
+    await page.getByText('看病时间轴', { exact: true }).waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: '在吃什么药', exact: true }).click();
+    await page.getByText('🧒 退烧安全锁').waitFor({ state: 'visible' });
+    const babyPendingBefore = await readRightPending();
+    const babyLogsBeforeDesktop = await countFeverLogs(page, 'm_baby');
+    await page.getByRole('button', { name: '记录服用布洛芬' }).click();
+    const babyBlockModal = page.getByRole('alertdialog', { name: '退烧药过量拦截' });
+    await babyBlockModal.waitFor({ state: 'visible' });
+    const babyPendingAfter = await readRightPending();
+    const babyLogsAfterDesktop = await countFeverLogs(page, 'm_baby');
+    check(
+      'P0-2 宝宝被拦截记录：不刷新透视台次数不增加、退烧日志不新增',
+      babyPendingAfter === babyPendingBefore &&
+        babyLogsAfterDesktop === babyLogsBeforeDesktop,
+      `pending=${babyPendingBefore}→${babyPendingAfter} logs=${babyLogsBeforeDesktop}→${babyLogsAfterDesktop}`,
+    );
+    await page.screenshot({ path: path.join(ARTIFACTS, '22_baby_block_live_1280.png') });
+    await babyBlockModal.getByRole('button', { name: '我知道了' }).click();
+    await babyBlockModal.waitFor({ state: 'detached' });
+
+    // 构造 4/4 次数锁触发态（测试数据：注入 3 条 24h 内布洛芬日志 + 既有 1 条）
+    const injected = await page.evaluate(() => new Promise((resolve) => {
+      const req = indexedDB.open('medipouch');
+      req.onsuccess = () => {
+        const idb = req.result;
+        const tx = idb.transaction('feverMedLogs', 'readwrite');
+        const store = tx.objectStore('feverMedLogs');
+        const now = Date.now();
+        [20, 14, 8].forEach((hoursAgo, index) => {
+          store.put({
+            id: `probe-fml-ibu-${index + 1}`,
+            memberId: 'm_baby',
+            medClass: 'ibuprofen',
+            medName: '美林（布洛芬混悬液）',
+            takenAt: new Date(now - hoursAgo * 3600000).toISOString(),
+            note: 'probe 构造 4/4 次数锁',
+          });
+        });
+        tx.oncomplete = () => { idb.close(); resolve(true); };
+        tx.onerror = () => { idb.close(); resolve(false); };
+      };
+      req.onerror = () => resolve(false);
+    }));
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await waitForShelf(page);
+    await page.locator('[data-pouch-card]').filter({ hasText: '宝宝' }).click();
+    await page.getByRole('button', { name: '在吃什么药', exact: true }).click();
+    await page.getByText('🧒 退烧安全锁').waitFor({ state: 'visible' });
+    const babyMaxText = await page.locator('body').innerText();
+    check(
+      '构造 4/4 触发态：24h 已服 4/4 次 + 今日禁止再服',
+      injected &&
+        babyMaxText.includes('24h 已服 4/4 次') &&
+        babyMaxText.includes('24 小时次数已满，今日禁止再服'),
+    );
+    await page.getByRole('button', { name: '记录服用布洛芬' }).click();
+    const maxModal = page.getByRole('alertdialog', { name: '退烧药过量拦截' });
+    await maxModal.waitFor({ state: 'visible' });
+    const maxText = await maxModal.innerText();
+    check(
+      '锁死项 24h 次数锁硬拦截文案（4/4 已达上限 + 最早可再服时间）',
+      maxText.includes('24 小时内已记录') &&
+        maxText.includes('4/4 次') &&
+        maxText.includes('已达安全上限，禁止再服') &&
+        maxText.includes('最早可再服时间'),
+      maxText.replace(/\s+/g, ' ').slice(0, 90),
+    );
+    await page.screenshot({ path: path.join(ARTIFACTS, '23_baby_max_lock_1280.png') });
+    await maxModal.getByRole('button', { name: '我知道了' }).click();
+    await maxModal.waitFor({ state: 'detached' });
+    await backToShelf();
+
+    // ---------- 6d. V6-M1 / P0-4：加密备份 11 表全量往返 + 复诊诉求 + manifest 核对 ----------
+    // 6d-0 爸爸复诊诉求：勾选 + 特殊字符自由文本 → 摘要实时显示（未刷新）
+    await gotoHospitalSummary(page);
+    await page.locator('[data-member-pill="m_dad"]').click();
+    await page.locator('[data-edit-toggle]').click();
+    await page.locator('[data-edit-drawer]').waitFor({ state: 'visible' });
+    await page
+      .locator('[data-edit-drawer]')
+      .getByRole('button', { name: '复查异常指标', exact: true })
+      .click();
+    await page.locator('[data-appeal-custom]').fill(APPEAL_TEXT);
+    await page.locator('[data-save-edit]').click();
+    await page.locator('[data-edit-drawer]').waitFor({ state: 'detached' });
+    const appealsText = await page
+      .locator('[data-followup-module]')
+      .filter({ hasText: '本次复诊诉求' })
+      .innerText();
+    check(
+      'P0-4 复诊诉求勾选项 + 自由文本实时写入摘要（未刷新）',
+      appealsText.includes('复查异常指标') && appealsText.includes(APPEAL_TEXT),
+      appealsText.replace(/\s+/g, ' ').slice(0, 90),
+    );
+    await page.screenshot({ path: path.join(ARTIFACTS, '19_appeal_saved_1280.png') });
+    const draftBefore = await readDraft(page, 'm_dad');
+    check(
+      'P0-4 复诊诉求草稿真实落库（followUpDrafts，memberId 主键）',
+      Boolean(draftBefore) &&
+        draftBefore.appeals.includes('复查异常指标') &&
+        draftBefore.customAppeal === APPEAL_TEXT,
+      JSON.stringify(draftBefore ?? null).slice(0, 120),
+    );
+
+    // 停用一种原有药（立普妥）→ 验证停用状态进备份且恢复后不复活
+    await page.locator('nav[aria-label="主导航"] button').nth(0).click();
+    await waitForShelf(page);
+    await openDadMeds();
+    await activeCard('立普妥').locator('[data-med-stop]').click();
+    await stoppedCard('立普妥').first().waitFor({ state: 'visible' });
+    check(
+      'P0-1 停用状态准备：立普妥进入已停用区（备份前）',
+      (await stoppedCard('立普妥').count()) === 1 && (await activeCard('立普妥').count()) === 0,
+    );
+    await backToShelf();
+
     await page.locator('[data-settings-open]').click();
     await page.locator('[data-settings-drawer]').waitFor({ state: 'visible' });
     const backupDescText = await page.locator('[data-settings-drawer]').innerText();
     check(
-      'V6-M1 备份说明声明 10 表范围且不含 API Key/应用设置',
-      backupDescText.includes('10 张健康数据表') &&
+      'P0-4 备份说明声明 11 表范围（含复诊诉求）且不含 API Key/应用设置',
+      backupDescText.includes('11 张健康数据表') &&
+        backupDescText.includes('复诊诉求') &&
         backupDescText.includes('不含') &&
         backupDescText.includes('API Key 与应用设置'),
+    );
+    check(
+      '赛前收口③ 设置抽屉隐私边界统一文案（含拍照识别入口，无绝对化承诺）',
+      backupDescText.includes('健康档案默认本地存储') &&
+        backupDescText.includes('拍照识别') &&
+        !backupDescText.includes('所有数据仅保存在本机'),
     );
     const countsBefore = await readTableCounts(page);
     const [backupDownload] = await Promise.all([
@@ -1092,29 +1852,49 @@ async function main() {
     const envelope = JSON.parse(readFileSync(backupPath, 'utf8'));
     const bundle = await decryptBundle(envelope, '123456');
     check(
-      'V6-M1 全量备份 Node 解密：10 张健康表齐全、无 appSettings/BYOK、含照片',
+      'P0-4 全量备份 Node 解密：payload v2 + manifest 逐表条数一致、11 表齐全、无 appSettings/BYOK、含照片与复诊诉求',
       envelope.format === 'medipouch-backup' &&
         envelope.scope === 'all' &&
-        HEALTH_TABLES.every((t) => Array.isArray(bundle[t])) &&
+        bundle.version === 2 &&
+        Boolean(bundle.manifest) &&
+        HEALTH_TABLES.every(
+          (t) => Array.isArray(bundle[t]) && bundle.manifest[t] === bundle[t].length,
+        ) &&
         !('appSettings' in bundle) &&
         !JSON.stringify(bundle).includes('byokApiKey') &&
         bundle.members.length === 5 &&
         bundle.symptoms.length > 0 &&
         bundle.vaccines.length > 0 &&
         bundle.feverMedLogs.length > 0 &&
-        bundle.followUpPhotos.length >= 1,
-      `photos=${bundle.followUpPhotos?.length} symptoms=${bundle.symptoms?.length}`,
+        bundle.followUpPhotos.length >= 1 &&
+        bundle.followUpDrafts.some(
+          (row) =>
+            row.memberId === 'm_dad' &&
+            row.customAppeal === APPEAL_TEXT &&
+            Array.isArray(row.appeals) &&
+            row.appeals.includes('复查异常指标'),
+        ) &&
+        bundle.medications.some(
+          (row) => row.brandName === '立普妥' && row.isActive === false,
+        ),
+      `drafts=${bundle.followUpDrafts?.length} photos=${bundle.followUpPhotos?.length} meds=${bundle.medications?.length}`,
     );
 
-    // 清空全部 → 10 表归零（含新表 medReconciliations）
+    // 清空全部 → 11 表归零（含复诊诉求草稿与用药对账表）
     await page.locator('[data-clear-all]').click();
     await page.locator('[data-confirm-data-action]').click();
     await page.getByText('已清空全部档案数据').waitFor({ state: 'visible', timeout: 15000 });
     const countsCleared = await readTableCounts(page);
     check(
-      'V6-M1 清空全部数据覆盖 10 张健康表',
+      'P0-4 清空全部数据覆盖 11 张健康表（含复诊诉求草稿）',
       countsCleared && HEALTH_TABLES.every((t) => countsCleared[t] === 0),
       JSON.stringify(countsCleared),
+    );
+    const panelAfterClear = (await page.locator('[data-engine-member]').textContent()) ?? '';
+    check(
+      'P0-2 清空数据后不刷新：透视台联动为「未选择」',
+      panelAfterClear.includes('未选择'),
+      panelAfterClear.trim(),
     );
 
     // UI 导入还原 → 逐表计数与导出前一致
@@ -1135,6 +1915,16 @@ async function main() {
         HEALTH_TABLES.every((t) => countsRestored[t] === countsBefore[t]),
       `added=${addedMatch?.[1]} expected=${totalBefore}`,
     );
+    check(
+      'P0-4 导入提示含「11 张表条数核对一致」（manifest 校验通过）',
+      importNoticeText.includes('11 张表条数核对一致'),
+    );
+    const panelAfterImport = (await page.locator('[data-engine-member]').textContent()) ?? '';
+    check(
+      'P0-2 导入备份后不刷新：透视台联动恢复成员',
+      panelAfterImport.includes('爸爸'),
+      panelAfterImport.trim(),
+    );
 
     // 同文件二次导入 → 非破坏去重新增 0
     await page.locator('[data-backup-file-input]').setInputFiles(backupPath);
@@ -1142,6 +1932,48 @@ async function main() {
     await page.locator('[data-backup-submit]').click();
     await page.getByText('导入成功：新增 0 条记录').waitFor({ state: 'visible', timeout: 30000 });
     check('V6-M1 同文件二次导入非破坏去重（新增 0）', true);
+
+    // P0-4 输错密码：明确报错且现有数据保持原样
+    const countsBeforeWrong = await readTableCounts(page);
+    await page.locator('[data-backup-file-input]').setInputFiles(backupPath);
+    await page.getByLabel('备份密码', { exact: true }).fill('999999');
+    await page.locator('[data-backup-submit]').click();
+    const importDialog = page.getByRole('dialog', { name: '解密导入备份' });
+    await importDialog
+      .getByText('备份密码错误或文件已损坏')
+      .waitFor({ state: 'visible', timeout: 10000 });
+    const countsAfterWrong = await readTableCounts(page);
+    check(
+      'P0-4 输错密码导入：明确报错且现有数据不被清空',
+      JSON.stringify(countsAfterWrong) === JSON.stringify(countsBeforeWrong),
+      JSON.stringify(countsAfterWrong),
+    );
+    await importDialog.getByRole('button', { name: '关闭备份弹层' }).click();
+    await importDialog.waitFor({ state: 'detached' });
+
+    // P0-4 manifest 条数不符：显式报错且未导入任何数据（构造：删 1 条用药但不改清单）
+    const tamperedEnvelope = await encryptLegacyFixture(
+      { ...bundle, medications: bundle.medications.slice(1) },
+      '123456',
+    );
+    const tamperedPath = path.join(ARTIFACTS, 'tampered_manifest.medipouch.json');
+    writeFileSync(tamperedPath, JSON.stringify(tamperedEnvelope, null, 2));
+    const countsBeforeTampered = await readTableCounts(page);
+    await page.locator('[data-backup-file-input]').setInputFiles(tamperedPath);
+    await page.getByLabel('备份密码', { exact: true }).fill('123456');
+    await page.locator('[data-backup-submit]').click();
+    const tamperedDialog = page.getByRole('dialog', { name: '解密导入备份' });
+    await tamperedDialog
+      .getByText('备份条数核对失败')
+      .waitFor({ state: 'visible', timeout: 10000 });
+    const countsAfterTampered = await readTableCounts(page);
+    check(
+      'P0-4 manifest 条数不符：显式报错「备份条数核对失败」且未导入任何数据',
+      JSON.stringify(countsAfterTampered) === JSON.stringify(countsBeforeTampered),
+      JSON.stringify(countsAfterTampered),
+    );
+    await tamperedDialog.getByRole('button', { name: '关闭备份弹层' }).click();
+    await tamperedDialog.waitFor({ state: 'detached' });
 
     // 旧版 V5 五表 fixture → 兼容导入
     const legacyEnvelope = await encryptLegacyFixture(
@@ -1168,14 +2000,62 @@ async function main() {
         legacyCounts.medReconciliations === (countsRestored?.medReconciliations ?? 0),
       `members=${legacyCounts?.members} recon=${legacyCounts?.medReconciliations}`,
     );
+    const legacyNoticeText = await page.locator('[data-settings-drawer]').innerText();
+    check(
+      'P0-4 旧版备份导入如实提示「无条数清单」且不报错',
+      legacyNoticeText.includes('旧版备份，无条数清单'),
+    );
     await page.locator('[data-settings-close]').click();
     await page.locator('[data-settings-drawer]').waitFor({ state: 'detached' });
 
-    // ---------- 7. Console / page errors ----------
+    // P0-4 空库恢复后逐项核对：复诊诉求原文一字不差 + 停用状态不复活
+    await gotoHospitalSummary(page);
+    await page.locator('[data-member-pill="m_dad"]').click();
+    const appealsAfter = await page
+      .locator('[data-followup-module]')
+      .filter({ hasText: '本次复诊诉求' })
+      .innerText();
+    check(
+      'P0-4 空库恢复后复诊诉求勾选 + 原文一字不差',
+      appealsAfter.includes('复查异常指标') && appealsAfter.includes(APPEAL_TEXT),
+      appealsAfter.replace(/\s+/g, ' ').slice(0, 90),
+    );
+    await page.screenshot({ path: path.join(ARTIFACTS, '24_appeal_restored_1280.png') });
+    const draftAfter = await readDraft(page, 'm_dad');
+    check(
+      'P0-4 恢复后 followUpDrafts 落库内容与导出前一致',
+      Boolean(draftAfter) &&
+        draftAfter.customAppeal === APPEAL_TEXT &&
+        draftAfter.appeals.includes('复查异常指标'),
+    );
+    await page.locator('nav[aria-label="主导航"] button').nth(0).click();
+    await waitForShelf(page);
+    await openDadMeds();
+    check(
+      'P0-1 空库恢复后停用状态保持（立普妥仍在已停用区、未复活为在服）',
+      (await stoppedCard('立普妥').count()) === 1 && (await activeCard('立普妥').count()) === 0,
+    );
+    await stoppedCard('立普妥').locator('[data-med-resume]').click();
+    await activeCard('立普妥').first().waitFor({ state: 'visible' });
+    check('P0-1 恢复后仍可恢复为在服', (await activeCard('立普妥').count()) === 1);
+
+    // ---------- 7. Console / page errors / network panel ----------
     check('consoleErrors === 0', consoleErrors.length === 0, `count=${consoleErrors.length}`);
     check('pageErrors === 0', pageErrors.length === 0, `count=${pageErrors.length}`);
+    check(
+      '路径7 网络面板无失败请求（requestfailed === 0）',
+      requestFailures.length === 0,
+      `count=${requestFailures.length}`,
+    );
+    check(
+      '路径7 网络面板无 4xx/5xx 响应',
+      badResponses.length === 0,
+      `count=${badResponses.length}`,
+    );
     for (const text of consoleErrors.slice(0, 10)) console.log(`  console.error: ${text}`);
     for (const text of pageErrors.slice(0, 10)) console.log(`  pageerror: ${text}`);
+    for (const text of requestFailures.slice(0, 10)) console.log(`  requestfailed: ${text}`);
+    for (const text of badResponses.slice(0, 10)) console.log(`  bad response: ${text}`);
 
     console.log('----------------------------------------');
     console.log(`firstPouchTop: ${firstTop}`);
