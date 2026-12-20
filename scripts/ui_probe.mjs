@@ -825,6 +825,26 @@ async function main() {
     await assertNoOverflow(page, 'CaptureFlow CDSS HITL 390');
     await page.screenshot({ path: path.join(ARTIFACTS, '04_cdss_duplicate_alert_390.png') });
 
+    // 收官：人工核对表单滚动到底时，主保存按钮必须完整露出、不被底部固定导航遮挡
+    await page.locator('[data-testid="hitl-form"]').evaluate((el) =>
+      el.scrollIntoView({ block: 'end' }),
+    );
+    await page.waitForTimeout(300);
+    const saveBtn = page.getByRole('button', { name: /核对无误，存入档案袋|已拦截/ }).first();
+    const saveBox = await saveBtn.boundingBox();
+    const navBox = await page.locator('nav[aria-label="主导航"]').first().boundingBox().catch(() => null);
+    const viewportH = 844;
+    const saveFullyVisible = Boolean(saveBox)
+      && saveBox.y >= 0
+      && saveBox.y + saveBox.height <= viewportH
+      && (!navBox || saveBox.y + saveBox.height <= navBox.y + 1);
+    check(
+      '收官 人工核对表单滚动到底：主保存按钮完整露出、不被底部导航遮挡',
+      saveFullyVisible,
+      `save=${saveBox ? `y=${Math.round(saveBox.y)} h=${Math.round(saveBox.height)}` : 'n/a'} nav=${navBox ? `y=${Math.round(navBox.y)}` : 'n/a'}`,
+    );
+    await page.screenshot({ path: path.join(ARTIFACTS, '19_hitl_save_button_390.png') });
+
     // V4.5-M2: 门诊病历主诉/诊断留空 + 仅医嘱仍可保存（非阻塞 HITL）
     await page.getByRole('button', { name: '门诊病历', exact: true }).click();
     await page.getByLabel('医院', { exact: true }).fill('市第一人民医院');
@@ -1067,6 +1087,18 @@ async function main() {
     ]);
     const exportPath = path.join(ARTIFACTS, 'summary_export.png');
     await download.saveAs(exportPath);
+    // 收官：微信内置浏览器兜底 —— 导出后必须弹出长图预览弹窗（可长按保存到相册）
+    const pngPreview = page.locator('[data-png-preview]');
+    await pngPreview.waitFor({ state: 'visible', timeout: 10000 });
+    const previewImgVisible = await pngPreview.locator('img').isVisible();
+    const previewText = await pngPreview.innerText();
+    check(
+      '收官 保存长图后弹出预览弹窗（微信内可长按图片保存到相册）',
+      previewImgVisible && previewText.includes('长按上方图片保存到相册'),
+      `img=${previewImgVisible}`,
+    );
+    await page.screenshot({ path: path.join(ARTIFACTS, '20_png_preview_390.png') });
+    await page.locator('[data-png-preview]').click({ position: { x: 5, y: 5 } });
     const pngBytes = statSync(exportPath).size;
     const pngBuf = readFileSync(exportPath);
     const pngWidth = pngBuf.readUInt32BE(16);

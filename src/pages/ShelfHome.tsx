@@ -563,7 +563,7 @@ export default function ShelfHome({
           </button>
         </div>
       ) : (
-        <ul className="mt-2 space-y-1">
+        <ul className="mt-2 space-y-2.5">
           {members.map((member) => {
             const theme = themes[member.themeColor];
             const summary = summaries[member.id] ?? {
@@ -585,7 +585,7 @@ export default function ShelfHome({
                     type="button"
                     data-pouch-card
                     onClick={() => onOpenPouch(member.id)}
-                    className={`block w-full rounded-2xl rounded-tl-sm bg-gradient-to-br p-3.5 pr-12 text-left shadow-sm ring-1 ${theme.card}`}
+                    className={`block w-full rounded-3xl rounded-tl-lg bg-gradient-to-br p-4 pr-12 text-left shadow-[0_2px_10px_-4px_rgba(15,23,42,0.18)] ring-1 ring-slate-900/5 transition-shadow active:shadow-[0_3px_14px_-4px_rgba(15,23,42,0.26)] ${theme.card}`}
                   >
                     <div className="flex min-w-0 items-center gap-1.5">
                       <span className="truncate text-lg font-bold text-slate-900">
@@ -603,13 +603,13 @@ export default function ShelfHome({
                             .map((condition) => (
                               <span
                                 key={condition}
-                                className="rounded-full bg-white/80 px-2 py-0.5 text-[11px] text-slate-600 ring-1 ring-slate-200/80"
+                                className="rounded-full bg-white/70 px-2 py-0.5 text-[11px] text-slate-500 ring-1 ring-slate-300/50"
                               >
                                 {condition}
                               </span>
                             ))}
                           {member.chronicConditions.length === 0 && (
-                            <span className="rounded-full bg-white/60 px-2 py-0.5 text-[11px] text-slate-400 ring-1 ring-slate-200/60">
+                            <span className="rounded-full bg-white/50 px-2 py-0.5 text-[11px] text-slate-400 ring-1 ring-slate-300/40">
                               暂无慢性病
                             </span>
                           )}
@@ -621,15 +621,17 @@ export default function ShelfHome({
                         </div>
                         <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
                           {age >= 60 && (
-                            <span className="flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-800 ring-1 ring-amber-200">
+                            <span className="flex items-center gap-1 rounded-full bg-white/60 px-2 py-0.5 text-slate-600 ring-1 ring-slate-300/50">
                               长辈守护
                               {summary.dietaryCount > 0 && (
-                                <span>⚠️ {summary.dietaryCount}项核心禁忌</span>
+                                <span className="font-medium text-amber-700">
+                                  ⚠️ {summary.dietaryCount}项核心禁忌
+                                </span>
                               )}
                             </span>
                           )}
                           {age < 14 && (
-                            <span className="flex items-center gap-1 rounded-full bg-sky-100 px-2 py-0.5 font-medium text-sky-700 ring-1 ring-sky-200">
+                            <span className="flex items-center gap-1 rounded-full bg-white/60 px-2 py-0.5 text-slate-600 ring-1 ring-slate-300/50">
                               儿童专属
                             </span>
                           )}
@@ -639,7 +641,7 @@ export default function ShelfHome({
                             </span>
                           )}
                           {vaccineBadges[member.id] != null && (
-                            <span className="flex items-center gap-1 rounded-full bg-sky-100 px-2 py-0.5 font-medium text-sky-700 ring-1 ring-sky-200">
+                            <span className="flex items-center gap-1 rounded-full bg-white/60 px-2 py-0.5 text-slate-600 ring-1 ring-slate-300/50">
                               💉{' '}
                               {vaccineBadges[member.id] > 0
                                 ? `${vaccineBadges[member.id]}天后打疫苗`
@@ -671,7 +673,7 @@ export default function ShelfHome({
                             </span>
                           )}
                           {summary.abnormal === 0 && summary.rising === 0 && (
-                            <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-emerald-600 ring-1 ring-emerald-100">
+                            <span className="rounded-full bg-white/60 px-2 py-0.5 text-slate-500 ring-1 ring-slate-300/50">
                               指标平稳
                             </span>
                           )}

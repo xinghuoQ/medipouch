@@ -1245,7 +1245,11 @@ export default function CaptureFlow({
       )}
 
       {step === 'hitl' && member && (
-        <div className="mt-2 space-y-3">
+        <div
+          className="mt-2 space-y-3"
+          data-testid="hitl-form"
+          style={{ paddingBottom: 'calc(10rem + env(safe-area-inset-bottom, 0px))' }}
+        >
           <section className="rounded-2xl bg-white p-3 shadow-sm ring-1 ring-slate-200/70">
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-sm font-bold text-slate-800">
@@ -1749,7 +1753,11 @@ export default function CaptureFlow({
       )}
 
       {step === 'medicare_hitl' && member && (
-        <div className="mt-2 space-y-3">
+        <div
+          className="mt-2 space-y-3"
+          data-testid="medicare-hitl-form"
+          style={{ paddingBottom: 'calc(10rem + env(safe-area-inset-bottom, 0px))' }}
+        >
           <section className="rounded-2xl bg-white p-3 shadow-sm ring-1 ring-slate-200/70">
             <p className="text-sm font-bold text-slate-800">
               人工核对 · 医保购药批量导入

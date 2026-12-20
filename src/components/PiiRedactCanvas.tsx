@@ -123,20 +123,32 @@ const PiiRedactCanvas = forwardRef<PiiRedactCanvasHandle, PiiRedactCanvasProps>(
         exportMaskedImage: () => {
           const image = imageRef.current;
           if (!image || !display) return null;
-          const scale = Math.min(
-            1,
-            1000 / Math.max(image.naturalWidth, image.naturalHeight),
-          );
-          const w = Math.max(1, Math.round(image.naturalWidth * scale));
-          const h = Math.max(1, Math.round(image.naturalHeight * scale));
-          const offscreen = document.createElement('canvas');
-          offscreen.width = w;
-          offscreen.height = h;
-          const ctx = offscreen.getContext('2d');
-          if (!ctx) return null;
-          ctx.drawImage(image, 0, 0, w, h);
-          drawStrokes(ctx, w, h, strokes, BRUSH_DISPLAY_PX / display.w);
-          return offscreen.toDataURL('image/jpeg', 0.72);
+          const longEdge = Math.max(image.naturalWidth, image.naturalHeight);
+          // 化验单小字需要清晰度：长边上限 1600px，质量 0.85；
+          // 若体积仍超安全阈值则逐级降档，避免请求体过大导致识别失败。
+          const ladder: Array<{ maxEdge: number; quality: number }> = [
+            { maxEdge: 1600, quality: 0.85 },
+            { maxEdge: 1400, quality: 0.8 },
+            { maxEdge: 1200, quality: 0.75 },
+            { maxEdge: 1000, quality: 0.7 },
+          ];
+          const MAX_DATA_URL_LENGTH = 3_200_000;
+          let dataUrl = '';
+          for (const step of ladder) {
+            const scale = Math.min(1, step.maxEdge / longEdge);
+            const w = Math.max(1, Math.round(image.naturalWidth * scale));
+            const h = Math.max(1, Math.round(image.naturalHeight * scale));
+            const offscreen = document.createElement('canvas');
+            offscreen.width = w;
+            offscreen.height = h;
+            const ctx = offscreen.getContext('2d');
+            if (!ctx) return null;
+            ctx.drawImage(image, 0, 0, w, h);
+            drawStrokes(ctx, w, h, strokes, BRUSH_DISPLAY_PX / display.w);
+            dataUrl = offscreen.toDataURL('image/jpeg', step.quality);
+            if (dataUrl.length <= MAX_DATA_URL_LENGTH) break;
+          }
+          return dataUrl;
         },
       }),
       [display, strokes],

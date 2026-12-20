@@ -117,12 +117,27 @@ function parseVisionJson(raw: string, requestedDocType: string): VisionResult | 
   if (fence) text = fence[1].trim();
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
-  if (start < 0 || end <= start) return null;
+  if (start < 0) return null;
+  // 上游被 max_tokens 截断时末尾可能缺右括号：取到最后一个 }，不足则补齐闭合。
+  let body = end > start ? text.slice(start, end + 1) : text.slice(start);
+  body = body.replace(/,\s*([}\]])/g, '$1');
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text.slice(start, end + 1));
+    parsed = JSON.parse(body);
   } catch {
-    return null;
+    const openBraces = (body.match(/\{/g) ?? []).length;
+    const closeBraces = (body.match(/\}/g) ?? []).length;
+    const openBrackets = (body.match(/\[/g) ?? []).length;
+    const closeBrackets = (body.match(/\]/g) ?? []).length;
+    const repaired =
+      body.replace(/,\s*$/, '') +
+      ']'.repeat(Math.max(0, openBrackets - closeBrackets)) +
+      '}'.repeat(Math.max(0, openBraces - closeBraces));
+    try {
+      parsed = JSON.parse(repaired);
+    } catch {
+      return null;
+    }
   }
   if (typeof parsed !== 'object' || parsed === null) return null;
   const obj = parsed as Record<string, unknown>;
@@ -163,6 +178,11 @@ async function handleVisionExtract(
     : `data:image/jpeg;base64,${imageBase64}`;
 
   let upstream: Response;
+  const visionController = new AbortController();
+  const visionTimer = setTimeout(
+    () => visionController.abort(),
+    UPSTREAM_VISION_TIMEOUT_MS,
+  );
   try {
     upstream = await fetch(`${config.baseUrl}/chat/completions`, {
       method: 'POST',
@@ -173,7 +193,7 @@ async function handleVisionExtract(
       body: JSON.stringify({
         model: config.vlmModel,
         temperature: 0,
-        max_tokens: 2048,
+        max_tokens: 4096,
         messages: [
           { role: 'system', content: VISION_SYSTEM_PROMPT },
           {
@@ -188,13 +208,22 @@ async function handleVisionExtract(
           },
         ],
       }),
+      signal: visionController.signal,
     });
   } catch {
+    clearTimeout(visionTimer);
+    if (visionController.signal.aborted) {
+      return jsonResponse(504, {
+        error: 'UPSTREAM_TIMEOUT',
+        message: `AI 识别 ${UPSTREAM_VISION_TIMEOUT_MS / 1000} 秒未响应，已终止连接，请重试或转为手动录入`,
+      });
+    }
     return jsonResponse(502, {
       error: 'UPSTREAM_NETWORK',
       message: '无法连接 AI 服务，请检查网络后重试，或转为手动录入',
     });
   }
+  clearTimeout(visionTimer);
 
   if (!upstream.ok) {
     return jsonResponse(502, {
@@ -204,14 +233,21 @@ async function handleVisionExtract(
   }
 
   const data = (await upstream.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
+    choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
   };
   const content = data.choices?.[0]?.message?.content ?? '';
+  const finishReason = data.choices?.[0]?.finish_reason ?? '';
   const result = parseVisionJson(content, docType);
   if (!result) {
+    console.warn(
+      `[ai-proxy][vision_extract] BAD_MODEL_OUTPUT docType=${docType} finish_reason=${finishReason || 'unknown'} bytes=${content.length}`,
+    );
     return jsonResponse(502, {
       error: 'BAD_MODEL_OUTPUT',
-      message: '识别结果格式异常，请重试或转为手动录入',
+      message:
+        finishReason === 'length'
+          ? '识别结果过长被截断，请重拍更清晰的照片或转为手动录入'
+          : '识别结果格式异常，请重试或转为手动录入',
     });
   }
   return jsonResponse(200, result as unknown as Record<string, unknown>);
@@ -547,6 +583,8 @@ const CHAT_SYSTEM_PROMPT = `你是「家医袋」健康信息整理助手。仅�
 
 const UPSTREAM_HEADER_TIMEOUT_MS = 15_000;
 const UPSTREAM_JSON_TIMEOUT_MS = 30_000;
+/** 化验单大图 OCR：项目行多、JSON 长，单独给足超时与 token 预算。 */
+const UPSTREAM_VISION_TIMEOUT_MS = 90_000;
 const STREAM_IDLE_TIMEOUT_MS = 20_000;
 
 async function handleChatStream(

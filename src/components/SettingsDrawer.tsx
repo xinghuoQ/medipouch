@@ -8,6 +8,8 @@ import {
 import {
   AlertTriangle,
   CheckCircle2,
+  ClipboardPaste,
+  Copy,
   Download,
   KeyRound,
   RotateCcw,
@@ -82,6 +84,10 @@ export default function SettingsDrawer({
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const [hasByok, setHasByok] = useState(false);
+  const [cipherText, setCipherText] = useState('');
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteText, setPasteText] = useState('');
+  const [wechatHint, setWechatHint] = useState(false);
   const [byokForm, setByokForm] = useState({
     apiKey: '',
     baseUrl: '',
@@ -96,6 +102,10 @@ export default function SettingsDrawer({
   const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null);
   const [dataBusy, setDataBusy] = useState(false);
   const [dataNotice, setDataNotice] = useState('');
+
+  useEffect(() => {
+    setWechatHint(/MicroMessenger/i.test(navigator.userAgent));
+  }, []);
 
   useEffect(() => {
     (async () => {
@@ -163,10 +173,11 @@ export default function SettingsDrawer({
             ? `家医袋备份_${exportMember.name}_${todayIso()}.medipouch.json`
             : `家医袋备份_全部_${todayIso()}.medipouch.json`;
         downloadText(filename, json, 'application/json');
+        setCipherText(json);
         setBackupNotice(
           backupDialog.scope === 'single' && exportMember
-            ? `已加密导出「${exportMember.name}」档案袋（${filename}）`
-            : `已加密导出全部档案袋（${filename}）`,
+            ? `已加密导出「${exportMember.name}」档案袋（${filename}）；也可点下方「复制加密密文」发给文件传输助手`
+            : `已加密导出全部档案袋（${filename}）；也可点下方「复制加密密文」发给文件传输助手`,
         );
       } else {
         const result = await importBackup(backupDialog.json, passphrase);
@@ -177,6 +188,72 @@ export default function SettingsDrawer({
         );
         await onMembersChanged();
       }
+      setBackupDialog(null);
+      setPassphrase('');
+    } catch (error) {
+      setBackupError(
+        error instanceof Error ? error.message : '操作失败，请重试',
+      );
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const copyCipher = async () => {
+    if (!cipherText) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(cipherText);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = cipherText;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      setBackupError('');
+      setBackupNotice('加密密文已复制，可直接粘贴给微信文件传输助手');
+    } catch {
+      setBackupNotice('');
+      setBackupError('复制失败，请改用导出文件后长按复制');
+    }
+  };
+
+  const openPasteRestore = () => {
+    setPasteText('');
+    setBackupError('');
+    setBackupNotice('');
+    setPassphrase('');
+    setBackupDialog(null);
+    setPassphrase('');
+    setPasteOpen(true);
+  };
+
+  const runPasteRestore = async () => {
+    const passError = validateBackupPassphrase(passphrase);
+    if (passError) {
+      setBackupError(passError);
+      return;
+    }
+    const json = pasteText.trim();
+    if (!json) {
+      setBackupError('请先粘贴加密密文');
+      return;
+    }
+    setBackupBusy(true);
+    setBackupError('');
+    try {
+      const result = await importBackup(json, passphrase);
+      setBackupNotice(
+        `粘贴密文导入成功：新增 ${result.added} 条记录，跳过 ${result.skipped} 条已存在（不覆盖现有数据）${
+          result.manifestVerified ? '，11 张表条数核对一致' : '（旧版备份，无条数清单）'
+        }`,
+      );
+      await onMembersChanged();
+      setPasteOpen(false);
       setBackupDialog(null);
       setPassphrase('');
     } catch (error) {
@@ -351,6 +428,38 @@ export default function SettingsDrawer({
             className="hidden"
             onChange={(event) => void handleImportFile(event)}
           />
+          {cipherText && (
+            <div className="mt-2 rounded-xl bg-white p-2.5 ring-1 ring-slate-200">
+              <p className="text-[11px] leading-4 text-slate-500">
+                已生成加密密文（{cipherText.length} 字符）。微信内可复制后用「文件传输助手」发给自己。
+              </p>
+              <button
+                type="button"
+                onClick={() => void copyCipher()}
+                data-backup-copy-cipher
+                className="mt-1.5 flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-teal-50 text-xs font-medium text-teal-700 ring-1 ring-teal-200 active:bg-teal-100"
+              >
+                <Copy size={14} />
+                一键复制加密密文
+              </button>
+            </div>
+          )}
+          <div className="mt-2">
+            <button
+              type="button"
+              onClick={openPasteRestore}
+              data-backup-paste-toggle
+              className="flex items-center gap-1 text-[11px] font-medium text-slate-500 active:text-teal-700"
+            >
+              <ClipboardPaste size={13} />
+              粘贴加密密文恢复
+            </button>
+            {wechatHint && (
+              <p className="mt-1 text-[10px] leading-4 text-slate-400">
+                微信内可能限制直接下载，可使用长按保存/复制密文，或点右上角在浏览器打开
+              </p>
+            )}
+          </div>
           {backupNotice && (
             <p className="mt-2 flex items-start gap-1 text-[11px] leading-5 text-emerald-600">
               <CheckCircle2 size={13} className="mt-0.5 shrink-0" />
@@ -563,6 +672,71 @@ export default function SettingsDrawer({
                 导入为非破坏合并：仅新增本机不存在的记录，不覆盖现有数据
               </p>
             )}
+          </div>
+        </div>
+      )}
+
+      {pasteOpen && (
+        <div
+          className="fixed inset-0 z-[60] flex items-end justify-center bg-slate-900/45 p-4 pb-[calc(env(safe-area-inset-bottom)+1rem)] backdrop-blur-sm sm:items-center"
+          role="dialog"
+          aria-modal="true"
+          aria-label="粘贴加密密文恢复"
+        >
+          <div className="relative w-full max-w-sm rounded-3xl bg-white p-5 shadow-2xl">
+            <button
+              type="button"
+              onClick={() => setPasteOpen(false)}
+              aria-label="关闭粘贴密文弹层"
+              className="absolute right-1.5 top-1.5 flex h-11 w-11 items-center justify-center rounded-xl text-slate-400 active:bg-slate-100"
+            >
+              <X size={18} />
+            </button>
+            <h2 className="pr-10 text-base font-semibold text-slate-900">
+              粘贴加密密文恢复
+            </h2>
+            <p className="mt-1 text-[11px] leading-5 text-slate-500">
+              把收到的加密密文粘贴到下方，输入同一密码即可恢复（复用 PBKDF2 + AES-GCM 与 11 表条数校验）。
+            </p>
+            <Field label="加密密文">
+              <textarea
+                value={pasteText}
+                onChange={(event) => setPasteText(event.target.value)}
+                placeholder="粘贴完整密文 JSON"
+                data-backup-paste-text
+                rows={5}
+                className="w-full rounded-xl bg-slate-50 px-3 py-2 text-[11px] leading-4 text-slate-700 ring-1 ring-slate-200 outline-none focus:ring-2 focus:ring-teal-500"
+              />
+            </Field>
+            <Field label="备份密码（4–8 位）">
+              <input
+                type="password"
+                value={passphrase}
+                maxLength={8}
+                aria-label="粘贴密文备份密码"
+                onChange={(event) => {
+                  setPassphrase(event.target.value);
+                  setBackupError('');
+                }}
+                placeholder="请输入 4–8 位密码"
+                className={inputClass}
+              />
+            </Field>
+            {backupError && (
+              <p className="mt-2 flex items-start gap-1 text-[11px] leading-5 text-red-600">
+                <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+                {backupError}
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={() => void runPasteRestore()}
+              disabled={backupBusy}
+              data-backup-paste-submit
+              className="mt-4 flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-teal-600 text-sm font-semibold text-white active:bg-teal-700 disabled:opacity-60"
+            >
+              {backupBusy ? '处理中…' : '解密并导入'}
+            </button>
           </div>
         </div>
       )}

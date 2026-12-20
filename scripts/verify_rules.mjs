@@ -1,8 +1,8 @@
 /**
- * 赛前收口验收脚本：94 条断言（原 93 条全部保留 + 儿童语境净化新增 1 条：
- * 6 岁宝宝快照/饮食禁忌/云端上下文零成人化用药禁忌），直接加载 src/engine/*.ts
+ * 赛前收口验收脚本：96 条断言（原 94 条全部保留 + 收官新增 2 条：
+ * 演示打卡动态 14 天依从性、微信下载双兜底与密文粘贴恢复），直接加载 src/engine/*.ts
  * （Node >= 23.6 原生类型剥离）。
- * 运行：node scripts/verify_rules.mjs   DoD：退出码 0 且打印 94/94 PASS
+ * 运行：node scripts/verify_rules.mjs   DoD：退出码 0 且打印 96/96 PASS
  */
 import { registerHooks } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -59,13 +59,14 @@ const {
   countCitedDrugLeaflets,
 } = await import('../src/engine/ragEngine.ts');
 const guidelineDb = (await import('../src/data/guidelineRagDb.json')).default;
+const demoSeedModule = await import('../src/data/demoSeed.ts');
 const {
   deriveMedDiscrepancies,
   buildReconciliationHandover,
   buildSourceFingerprint,
 } = await import('../src/engine/reconcileEngine.ts');
 
-const TOTAL = 94;
+const TOTAL = 96;
 let passed = 0;
 let failed = 0;
 function check(no, name, cond, detail = '') {
@@ -847,6 +848,47 @@ check(94, '6 岁宝宝：快照 dietaryWarnings + RAG 采纳片段（云端上�
     && cloudClean
     && snap.dietaryWarnings.length > 0
     && adultKept;
+})());
+
+check(95, '演示打卡动态化：demoSeed 按当天倒推 14 天，近 7 天依从性落在 75%–90%，且今日待服基数不被写死打卡影响', (() => {
+  const { demoCheckInDates } = demoSeedModule;
+  const dates = demoCheckInDates([9, 4]);
+  const today = new Date();
+  const iso = (d) => {
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${d.getFullYear()}-${m}-${day}`;
+  };
+  const todayStr = iso(today);
+  if (dates.includes(todayStr)) return false;           // 今天绝不写入打卡
+  if (dates.length !== 12) return false;                 // 14 天 - 2 天跳过
+  // 日期必须落在最近 14 天内且严格递减
+  const offsets = dates.map((d) => {
+    const [y, mo, da] = d.split('-').map(Number);
+    return Math.round((new Date(y, mo - 1, da).getTime() - new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()) / 86400000);
+  });
+  if (offsets.some((o) => o > -1 || o < -14)) return false;
+  // 近 7 天（today-1 .. today-7）依从率
+  const last7 = new Set(offsets.filter((o) => o >= -7));
+  const days7 = 7;
+  const adherence = Math.round((last7.size / days7) * 100);
+  if (adherence < 75 || adherence > 90) return false;
+  // 今日待服基数：今日无打卡记录 → pendingToday 保持等于时段数
+  const stat = computeMedStats([{ ...amlodipine, timeSlots: ['morning'], checkInLogs: dates.map((d) => ({ date: d, slot: 'morning', takenAt: `${d}T07:40:00+08:00` })) }], new Date());
+  return stat.pendingToday === 1 && stat.takenToday === 0;
+})());
+
+check(96, '微信下载双兜底：设置页「一键复制加密密文」+「粘贴加密密文恢复」复用 importBackup 校验；长图预览弹窗存在', (() => {
+  const settings = readFileSync(fileURLToPath(new URL('../src/components/SettingsDrawer.tsx', import.meta.url)), 'utf8');
+  const hub = readFileSync(fileURLToPath(new URL('../src/pages/HospitalHub.tsx', import.meta.url)), 'utf8');
+  return settings.includes('一键复制加密密文')
+    && settings.includes('粘贴加密密文恢复')
+    && settings.includes('data-backup-paste-submit')
+    && settings.includes('await importBackup(json, passphrase)')
+    && settings.includes('MicroMessenger')
+    && settings.includes('微信内可能限制直接下载')
+    && hub.includes('data-png-preview')
+    && hub.includes('长按上方图片保存到相册');
 })());
 
 console.log('----------------------------------------');

@@ -5,6 +5,7 @@ import {
   HeartPulse,
   ImageDown,
   ShieldCheck,
+  X,
 } from 'lucide-react';
 import { toPng } from 'html-to-image';
 import IceCardOverlay from '../components/IceCardOverlay';
@@ -86,6 +87,7 @@ export default function HospitalHub({
   const [pngBusy, setPngBusy] = useState(false);
   const [pngNotice, setPngNotice] = useState('');
   const [pngError, setPngError] = useState('');
+  const [pngPreview, setPngPreview] = useState<string | null>(null);
   const summaryRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -247,6 +249,8 @@ export default function HospitalHub({
       anchor.href = dataUrl;
       anchor.download = `复诊病情摘要_${member.name}_${todayIso()}.png`;
       anchor.click();
+      // 微信内置浏览器会拦截 <a download>：同时给出长图预览，供长按保存到相册。
+      setPngPreview(dataUrl);
       setPngNotice('高清长图已生成并开始下载');
     } catch {
       setPngError('长图生成失败，请稍后重试');
@@ -268,6 +272,9 @@ export default function HospitalHub({
         </div>
         <p className="mt-0.5 text-[11px] leading-4 text-slate-500">
           仅作健康信息整理与科普，不构成临床诊断或处方建议
+        </p>
+        <p className="mt-1 text-[11px] leading-4 text-slate-600">
+          进诊室给医生看的一页交接图 · 把长期病历压缩成 10 秒能读懂的摘要，先对清「买过 ≠ 在吃」
         </p>
       </header>
 
@@ -307,10 +314,15 @@ export default function HospitalHub({
           </div>
 
           {member && !loading && reconPairs.length > 0 && (
-            <MedReconciliationCard
-              pairs={reconPairs}
-              onConfirmed={() => setDataVersion((version) => version + 1)}
-            />
+            <>
+              <p className="mb-1 text-[11px] font-medium text-slate-500">
+                ① 复诊前先对清这笔药
+              </p>
+              <MedReconciliationCard
+                pairs={reconPairs}
+                onConfirmed={() => setDataVersion((version) => version + 1)}
+              />
+            </>
           )}
 
           {member ? (
@@ -370,6 +382,9 @@ export default function HospitalHub({
                 </p>
               ) : (
                 <div className="mt-2">
+                  <p className="mb-1 text-[11px] font-medium text-slate-500">
+                    ② 以下内容将合成一张长图，进诊室直接递给医生
+                  </p>
                   <FollowUpSummaryCard
                     member={member}
                     labs={labs}
@@ -411,6 +426,38 @@ export default function HospitalHub({
           medications={meds}
           onClose={() => setIceOpen(false)}
         />
+      )}
+
+      {pngPreview && (
+        <div
+          className="fixed inset-0 z-50 flex flex-col bg-slate-900/80 backdrop-blur-sm"
+          data-png-preview
+          onClick={() => setPngPreview(null)}
+        >
+          <div className="flex shrink-0 items-center justify-between gap-3 px-4 pb-2 pt-3">
+            <p className="text-xs leading-4 text-white/90">
+              手机或微信内若未自动下载，请直接长按上方图片保存到相册
+            </p>
+            <button
+              type="button"
+              onClick={() => setPngPreview(null)}
+              aria-label="关闭长图预览"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/15 text-white"
+            >
+              <X size={18} />
+            </button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-auto px-3 pb-4">
+            <img
+              src={pngPreview}
+              alt="复诊病情摘要长图预览"
+              className="w-full rounded-xl bg-white"
+            />
+          </div>
+          <p className="shrink-0 px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] text-center text-[11px] text-white/70">
+            长按图片可保存到相册 · 点任意处关闭
+          </p>
+        </div>
       )}
     </main>
   );

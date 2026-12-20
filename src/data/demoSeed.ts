@@ -108,7 +108,26 @@ function checkInLogs(
   );
 }
 
-const recentDates = ['2026-12-04', '2026-12-05', '2026-12-06', '2026-12-07', '2026-12-09', '2026-12-10'];
+/**
+ * 演示打卡日期：按「首次初始化当天」动态倒推最近 14 天（不含今天）。
+ * skipDaysFromToday 为需跳过的「距今天数」，用于形成真实依从率；
+ * 今天永不写入打卡，保证「今日待服」基数与既有断言不受影响。
+ */
+export function demoCheckInDates(skipDaysFromToday: number[] = []): string[] {
+  const base = new Date();
+  const dates: string[] = [];
+  for (let offset = 14; offset >= 1; offset -= 1) {
+    if (skipDaysFromToday.includes(offset)) continue;
+    const d = new Date(base);
+    d.setDate(base.getDate() - offset);
+    dates.push(localDateStr(d));
+  }
+  return dates;
+}
+
+/** 近 7 天窗口内跳过 1 天 → 已服比例约 85.7%。 */
+const recentDates = demoCheckInDates([9, 4]);
+const recentDatesAlt = demoCheckInDates([12, 8, 5]);
 
 const demoMedications: MedicationRecord[] = [
   {
@@ -143,7 +162,7 @@ const demoMedications: MedicationRecord[] = [
     efficacyNote: '空腹血糖 5.6→6.08 缓慢上升，无低血糖发作',
     sourceType: 'manual',
     isActive: true,
-    checkInLogs: checkInLogs(['morning', 'evening'], recentDates.slice(0, 5)),
+    checkInLogs: checkInLogs(['morning', 'evening'], recentDatesAlt),
   },
   {
     id: 'med_dad_atorvastatin',
@@ -472,7 +491,7 @@ const v4Medications: MedicationRecord[] = [
     efficacyNote: '配合日照与饮食，乏力畏寒随访观察',
     sourceType: 'manual',
     isActive: true,
-    checkInLogs: checkInLogs(['morning'], recentDates.slice(0, 5)),
+    checkInLogs: checkInLogs(['morning'], recentDatesAlt),
   },
   // 宝宝：鼻腔护理
   {
@@ -490,7 +509,7 @@ const v4Medications: MedicationRecord[] = [
     efficacyNote: '喷鼻后鼻塞减轻，夜间睡眠改善',
     sourceType: 'manual',
     isActive: true,
-    checkInLogs: checkInLogs(['morning', 'evening'], recentDates.slice(0, 5)),
+    checkInLogs: checkInLogs(['morning', 'evening'], recentDatesAlt),
   },
   // 我：鼻炎 + 皮肤科外用
   {
@@ -525,7 +544,7 @@ const v4Medications: MedicationRecord[] = [
     efficacyNote: 'T区泛红脱屑较前减轻，无灼热刺痛',
     sourceType: 'manual',
     isActive: true,
-    checkInLogs: checkInLogs(['bedtime'], recentDates.slice(0, 5)),
+    checkInLogs: checkInLogs(['bedtime'], recentDatesAlt),
   },
 ];
 
