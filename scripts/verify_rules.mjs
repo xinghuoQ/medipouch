@@ -1,8 +1,8 @@
 /**
- * 赛前收口验收脚本：93 条断言（原 92 条全部保留 + AI 页脚依据计数新增 1 条：
- * countCitedDrugLeaflets 正文 [说明书:...] 去重计数），直接加载 src/engine/*.ts
+ * 赛前收口验收脚本：94 条断言（原 93 条全部保留 + 儿童语境净化新增 1 条：
+ * 6 岁宝宝快照/饮食禁忌/云端上下文零成人化用药禁忌），直接加载 src/engine/*.ts
  * （Node >= 23.6 原生类型剥离）。
- * 运行：node scripts/verify_rules.mjs   DoD：退出码 0 且打印 93/93 PASS
+ * 运行：node scripts/verify_rules.mjs   DoD：退出码 0 且打印 94/94 PASS
  */
 import { registerHooks } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -65,7 +65,7 @@ const {
   buildSourceFingerprint,
 } = await import('../src/engine/reconcileEngine.ts');
 
-const TOTAL = 93;
+const TOTAL = 94;
 let passed = 0;
 let failed = 0;
 function check(no, name, cond, detail = '') {
@@ -824,6 +824,29 @@ check(93, 'countCitedDrugLeaflets：正文 [说明书:...] 去重计数（正文
     && countCitedDrugLeaflets('') === 0
     && countCitedDrugLeaflets(undefined) === 0
     && Math.max(0, countCitedDrugLeaflets(cited)) === 2;
+})());
+
+// ---------- 儿童语境净化：6 岁宝宝快照/饮食禁忌/云端上下文零成人化用药提示 ----------
+check(94, '6 岁宝宝：快照 dietaryWarnings + RAG 采纳片段（云端上下文）不含饮酒/双硫仑等成人化禁忌', (() => {
+  const ADULT_TERMS = ['饮酒', '限酒', '啤酒', '双硫仑', '驾车', '高空作业', '操作机械', '吸烟'];
+  const babyMed = mkMed({
+    id: 'med_baby_adultcheck', memberId: 'm_baby', brandName: '美林', genericName: '布洛芬混悬液',
+    activeIngredients: ['布洛芬'], scheduleType: 'prn', timeSlots: [], startDate: '2026-11-28',
+  });
+  const snap = buildDeterministicSnapshot(baby, [], [babyMed], NOW);
+  const trace = runTransparentRagPipeline('宝宝平时饮食有什么要注意的', snap);
+  const cloudContext = JSON.stringify(snap)
+    + JSON.stringify(trace.acceptedHits.map((h) => ({ title: h.title, content: h.excerpt })));
+  const snapshotClean = ADULT_TERMS.every((t) => !JSON.stringify(snap).includes(t));
+  const cloudClean = ADULT_TERMS.every((t) => !cloudContext.includes(t));
+  // 成人路径不受影响：爸爸（62 岁）在用头孢仍保留严禁饮酒红线
+  const dadSnap = buildDeterministicSnapshot(dad, [], [cefixime], NOW);
+  const adultKept = dadSnap.dietaryWarnings.some((w) => w.warning.includes('饮酒'));
+  return snap.member.age === 6
+    && snapshotClean
+    && cloudClean
+    && snap.dietaryWarnings.length > 0
+    && adultKept;
 })());
 
 console.log('----------------------------------------');

@@ -224,12 +224,42 @@ const DIETARY_CATEGORIES: DietaryCategory[] = [
 ];
 
 /**
+ * 成人化饮食/行为禁忌关键词：儿童与未成年人语境下不适用。
+ * 用于按成员年龄在源头剔除「饮酒 / 双硫仑 / 驾车」等成人用药提示，
+ * 避免其经快照与说明书片段注入云端模型上下文。
+ */
+const ADULT_ONLY_DIETARY_RE =
+  /饮酒|限酒|啤酒|酒精|双硫仑|驾车|高空作业|操作机械|吸烟/;
+
+/** 成人化禁忌适用年龄下限：<18 岁按未成年人过滤。 */
+export const ADULT_DIETARY_MIN_AGE = 18;
+
+/** 单条饮食禁忌是否属成人化内容。 */
+export function isAdultOnlyDietaryWarning(text: string): boolean {
+  return ADULT_ONLY_DIETARY_RE.test(text);
+}
+
+/**
+ * 按成员年龄过滤饮食禁忌原文：未成年人剔除成人化条目，
+ * 成人（age 缺省或 >=18）保持原有行为不变。
+ */
+export function filterDietaryWarningsForAge(
+  warnings: string[],
+  age?: number,
+): string[] {
+  if (age === undefined || age >= ADULT_DIETARY_MIN_AGE) return warnings;
+  return warnings.filter((warning) => !isAdultOnlyDietaryWarning(warning));
+}
+
+/**
  * 汇集在用药的饮食与行为禁忌：语义去重合并（同义禁忌跨药合并为一条，
  * drugNames 列出涉及药物），分 critical（高危红线）/ caution（日常注意）
  * 两档并按高→低排序，供长辈卡片 / TTS / 快照消费。
+ * 传入 age 时按成员年龄剔除成人化禁忌（儿童不再出现饮酒/双硫仑/驾车）。
  */
 export function collectDietaryWarnings(
   meds: MedicationRecord[],
+  age?: number,
 ): DietaryWarningItem[] {
   const merged = new Map<string, DietaryWarningItem>();
   for (const med of meds) {
@@ -237,7 +267,10 @@ export function collectDietaryWarnings(
     const entry =
       resolveDrugEntry(med.brandName) ?? resolveDrugEntry(med.genericName);
     if (!entry) continue;
-    for (const warning of entry.dietaryWarnings) {
+    for (const warning of filterDietaryWarningsForAge(
+      entry.dietaryWarnings,
+      age,
+    )) {
       const category = DIETARY_CATEGORIES.find((item) =>
         item.pattern.test(warning),
       );
@@ -311,8 +344,9 @@ export function checkActiveMedications(
 export function collectSeniorRedLineWarnings(
   meds: MedicationRecord[],
   memberAllergies: string[],
+  age?: number,
 ): DietaryWarningItem[] {
-  const items = collectDietaryWarnings(meds);
+  const items = collectDietaryWarnings(meds, age);
   const ddiAlerts = checkActiveMedications(meds, memberAllergies).filter(
     (alert) => alert.type === 'ddi',
   );

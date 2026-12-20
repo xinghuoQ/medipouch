@@ -11,7 +11,11 @@ import {
   expandQueryTerms,
   type GuidelineSnippet,
 } from './ragRetriever';
-import { checkMedicationSafety, resolveDrugEntry } from './cdssChecker';
+import {
+  checkMedicationSafety,
+  filterDietaryWarningsForAge,
+  resolveDrugEntry,
+} from './cdssChecker';
 import type { DeterministicSnapshot } from '../types';
 
 export interface RagTraceHit {
@@ -275,6 +279,7 @@ function recallDrugLeaflets(
   tagTerms: string[],
   drugEntitiesInRaw: string[],
   drugEntitiesInRewritten: string[],
+  age?: number,
 ): RagTraceHit[] {
   const hits: RagTraceHit[] = [];
   const feverQuery = /发烧|发热|退烧|退热|高热/.test(effectiveLower);
@@ -337,13 +342,20 @@ function recallDrugLeaflets(
     }
     score += 0.1 * coverage;
 
+    const ageSafeWarnings = filterDietaryWarningsForAge(
+      drug.dietaryWarnings,
+      age,
+    );
     hits.push({
       id: `D:${drug.genericName}`,
       citationTag: `[说明书:${drugShortName(drug)}]`,
       sourceType: 'drug_leaflet',
       title: `${drug.genericName}（${drug.brandNames.join(' / ')}）`,
       sourceName: `药品说明书白名单 · ${drug.category}`,
-      excerpt: `${drug.usageSummary} 饮食与联用提醒：${drug.dietaryWarnings.join('；')}。`,
+      excerpt:
+        ageSafeWarnings.length > 0
+          ? `${drug.usageSummary} 饮食与联用提醒：${ageSafeWarnings.join('；')}。`
+          : `${drug.usageSummary}`,
       matchChannel,
       matchedTerms: [...new Set([...rawEntityHits, ...profileEntityHits, ...matchedTerms])].slice(0, 8),
       score: clampScore(score),
@@ -514,7 +526,14 @@ export function runTransparentRagPipeline(
       drugEntitiesInRaw,
       hasAscvd,
     ),
-    ...recallDrugLeaflets(effectiveLower, terms, tagTerms, drugEntitiesInRaw, drugEntitiesInRewritten),
+    ...recallDrugLeaflets(
+      effectiveLower,
+      terms,
+      tagTerms,
+      drugEntitiesInRaw,
+      drugEntitiesInRewritten,
+      snapshot.member.age,
+    ),
   ];
   allHits.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
 

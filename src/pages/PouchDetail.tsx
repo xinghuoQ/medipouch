@@ -987,8 +987,8 @@ export default function PouchDetail({
   );
 
   const dietaryWarnings = useMemo(
-    () => collectSeniorRedLineWarnings(meds, member.allergies),
-    [meds, member.allergies],
+    () => collectSeniorRedLineWarnings(meds, member.allergies, age),
+    [meds, member.allergies, age],
   );
 
   const labById = useMemo(

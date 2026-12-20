@@ -206,7 +206,7 @@ export function buildDeterministicSnapshot(
     activeMedications: meds.filter((med) => med.isActive),
     medicationSafetyAlerts: checkActiveMedications(meds, member.allergies),
     adherence7dPercent: stats.adherence,
-    dietaryWarnings: collectDietaryWarnings(meds),
+    dietaryWarnings: collectDietaryWarnings(meds, age),
     recentSymptoms,
   };
 }
