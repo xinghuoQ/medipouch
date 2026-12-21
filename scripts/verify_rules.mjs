@@ -1,8 +1,9 @@
 /**
- * 赛前收口验收脚本：96 条断言（原 94 条全部保留 + 收官新增 2 条：
- * 演示打卡动态 14 天依从性、微信下载双兜底与密文粘贴恢复），直接加载 src/engine/*.ts
+ * 赛前收口验收脚本：97 条断言（原 96 条全部保留 + 收官新增 1 条：
+ * 检验判读三态口径：零记录→暂无检验记录 / 有记录无参考区间→暂无可自动判读 /
+ * 可判读且均在范围内→未见超出参考范围），直接加载 src/engine/*.ts
  * （Node >= 23.6 原生类型剥离）。
- * 运行：node scripts/verify_rules.mjs   DoD：退出码 0 且打印 96/96 PASS
+ * 运行：node scripts/verify_rules.mjs   DoD：退出码 0 且打印 97/97 PASS
  */
 import { registerHooks } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -46,7 +47,7 @@ const { evaluateAntipyreticGuard } = await import(
   '../src/engine/pediatricGuard.ts'
 );
 const { redactPii } = await import('../src/engine/pdfReportParser.ts');
-const { buildDeterministicSnapshot, computeMedStats, buildFollowUpSummary, resolveDefaultScene, parseDailyDoses, slotsForDailyDoses, resolveTimeSlots, migrateMedSlots } = await import(
+const { buildDeterministicSnapshot, computeMedStats, buildFollowUpSummary, resolveDefaultScene, parseDailyDoses, slotsForDailyDoses, resolveTimeSlots, migrateMedSlots, judgeLabInterpretation, LAB_INTERPRETATION_TEXT } = await import(
   '../src/engine/snapshotBuilder.ts'
 );
 const {
@@ -66,7 +67,7 @@ const {
   buildSourceFingerprint,
 } = await import('../src/engine/reconcileEngine.ts');
 
-const TOTAL = 96;
+const TOTAL = 97;
 let passed = 0;
 let failed = 0;
 function check(no, name, cond, detail = '') {
@@ -889,6 +890,38 @@ check(96, '微信下载双兜底：设置页「一键复制加密密文」+「�
     && settings.includes('微信内可能限制直接下载')
     && hub.includes('data-png-preview')
     && hub.includes('长按上方图片保存到相册');
+})());
+
+check(97, '检验判读三态口径：零记录→暂无检验记录；有记录无参考区间→暂无可自动判读；可判读且均在范围内→未见超出参考范围', (() => {
+  // 状态 1：零检验记录
+  const noLabs = judgeLabInterpretation([], []);
+  // 状态 2：有记录但均无有效参考区间（未知项目名 → status unknown）
+  const unknownLab = {
+    id: 'lx', memberId: 'm_dad', testDate: '2026-09-25', hospital: '某院', title: '特殊检查',
+    items: [{ rawName: '未知项目XYZ', value: 1.23, unit: 'U/L' }],
+  };
+  const unknownSnapshot = buildDeterministicSnapshot(dad, [unknownLab], [], NOW);
+  const noRef = judgeLabInterpretation([unknownLab], unknownSnapshot.labEvaluations);
+  // 状态 3：有可判读记录且均在参考范围内
+  const normalLab = {
+    id: 'ln', memberId: 'm_dad', testDate: '2026-09-25', hospital: '某院', title: '生化检查',
+    items: [{ rawName: 'GLU', value: 5.0, unit: 'mmol/L' }],
+  };
+  const normalSnapshot = buildDeterministicSnapshot(dad, [normalLab], [], NOW);
+  const inRange = judgeLabInterpretation([normalLab], normalSnapshot.labEvaluations);
+  // 复诊摘要 payload 与透视台共用同一口径
+  const summaryNoLabs = buildFollowUpSummary(dad, [], [], []);
+  const summaryNoRef = buildFollowUpSummary(dad, [unknownLab], [], []);
+  const summaryInRange = buildFollowUpSummary(dad, [normalLab], [], []);
+  return noLabs === 'no_records'
+    && noRef === 'no_reference'
+    && inRange === 'in_range'
+    && LAB_INTERPRETATION_TEXT.no_records === '暂无检验记录'
+    && LAB_INTERPRETATION_TEXT.no_reference === '已有检验记录（暂无可自动判读的参考区间，请以原报告为准）'
+    && LAB_INTERPRETATION_TEXT.in_range === '近期检验未见超出参考范围的指标'
+    && summaryNoLabs.labInterpretation === 'no_records'
+    && summaryNoRef.labInterpretation === 'no_reference'
+    && summaryInRange.labInterpretation === 'in_range';
 })());
 
 console.log('----------------------------------------');

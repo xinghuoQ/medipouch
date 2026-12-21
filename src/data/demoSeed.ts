@@ -12,7 +12,7 @@ import type {
   VitalRecord,
 } from '../types';
 
-const SEED_VERSION = 'v4.0';
+const SEED_VERSION = 'v4.1';
 
 const demoMembers: MemberPouch[] = [
   {
@@ -125,9 +125,21 @@ export function demoCheckInDates(skipDaysFromToday: number[] = []): string[] {
   return dates;
 }
 
-/** 近 7 天窗口内跳过 1 天 → 已服比例约 85.7%。 */
-const recentDates = demoCheckInDates([9, 4]);
-const recentDatesAlt = demoCheckInDates([12, 8, 5]);
+/**
+ * 重锚打卡时统一使用的跳过日（offset ≥ 7，均落在近 7 天窗口之外），
+ * 保证近 7 天窗口内 6/7 已服 → 依从性约 86%（严禁 0%）。
+ */
+const REANCHOR_SKIP_DAYS = [8, 11];
+const REANCHOR_SKIP_DAYS_ALT = [7, 10, 13];
+
+/**
+ * 近 7 天窗口内跳过日（offset ≥ 7，均在窗口之外）。
+ */
+const recentDates = demoCheckInDates(REANCHOR_SKIP_DAYS);
+const recentDatesAlt = demoCheckInDates(REANCHOR_SKIP_DAYS_ALT);
+
+/** 演示播种生成的打卡时间戳格式（固定 +08:00 偏移、无毫秒）。 */
+const SEED_LOG_TAKEN_AT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+08:00$/;
 
 const demoMedications: MedicationRecord[] = [
   {
@@ -1087,8 +1099,7 @@ async function putIfAbsent<T extends { id: string }>(
  * - 演示成员缺失字段无损补齐（efficacyNote/course、妈妈过敏/手术史）；
  * - note='演示样例' 的过期症状/退烧日志重锚，保证 7 天窗口与冷却演示可见。
  */
-async function enrichV4Data(): Promise<void> {
-  for (const member of demoMembers) await putIfAbsent(db.members, member);
+async function enrichV4Data(): Promise<void> {  for (const member of demoMembers) await putIfAbsent(db.members, member);
   for (const med of v4Medications) await putIfAbsent(db.medications, med);
   for (const visit of v4Visits) await putIfAbsent(db.visits, visit);
   for (const lab of v4LabRecords) await putIfAbsent(db.labRecords, lab);
@@ -1309,6 +1320,40 @@ async function enrichV4Data(): Promise<void> {
   });
 }
 
+/**
+ * 演示打卡日期重锚（幂等，每次启动运行）：
+ * 旧版本把打卡日期写死，几天后即滑出「近 7 天窗口」→ 依从性显示 0%。
+ * 修复：演示药品的打卡日期按当天重新锚定到最近 14 天（今天永不写入，
+ * 今日待服基数不变），用户手动打卡（ISO Z 时间戳，非播种格式）原样保留。
+ */
+async function reanchorDemoCheckIns(): Promise<void> {
+  const canonical = new Map<string, MedicationRecord>();
+  for (const med of [...demoMedications, ...v4Medications]) {
+    canonical.set(med.id, med);
+  }
+  await db.medications.toCollection().modify((med) => {
+    const seed = canonical.get(med.id);
+    if (!seed) return;
+    const userLogs = (med.checkInLogs ?? []).filter(
+      (log) => !SEED_LOG_TAKEN_AT_RE.test(log.takenAt ?? ''),
+    );
+    const next = [...seed.checkInLogs.map((log) => ({ ...log })), ...userLogs];
+    const before = med.checkInLogs ?? [];
+    const changed =
+      before.length !== next.length ||
+      next.some((log, index) => {
+        const prev = before[index];
+        return (
+          !prev ||
+          prev.date !== log.date ||
+          prev.slot !== log.slot ||
+          prev.takenAt !== log.takenAt
+        );
+      });
+    if (changed) med.checkInLogs = next;
+  });
+}
+
 /** 清空全部档案数据（保留 BYOK 等设置），并阻止下次启动自动初始化。 */
 export async function clearAllData(): Promise<void> {
   await db.transaction(
@@ -1368,6 +1413,9 @@ export async function seedDemoData(): Promise<void> {
         const next = migrateMedSlots(med);
         if (next) med.timeSlots = next;
       });
+
+      // 演示打卡日期重锚（幂等）：旧缓存写死的打卡日期已滑出近 7 天窗口 → 依从性 0%
+      await reanchorDemoCheckIns();
 
       const current = await db.appSettings.get('seedVersion');
       if (current?.value === SEED_VERSION) return;

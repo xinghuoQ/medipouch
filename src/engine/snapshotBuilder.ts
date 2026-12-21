@@ -213,6 +213,33 @@ export function buildDeterministicSnapshot(
 
 /* ================= V4-M2：8 模块《复诊病情摘要》确定性 payload ================= */
 
+/** 检验判读三态口径：绝不允许把「无记录」说成「结果正常」。 */
+export type LabInterpretationState = 'no_records' | 'no_reference' | 'in_range';
+
+export const LAB_INTERPRETATION_TEXT: Record<LabInterpretationState, string> = {
+  no_records: '暂无检验记录',
+  no_reference: '已有检验记录（暂无可自动判读的参考区间，请以原报告为准）',
+  in_range: '近期检验未见超出参考范围的指标',
+};
+
+/**
+ * 统一检验判读口径：
+ * - 零记录 → 暂无检验记录（绝不写「未见异常」）；
+ * - 有记录但全部无法自动判读（无有效参考区间）→ 已有检验记录（暂无可自动判读的参考区间…）；
+ * - 有可判读记录 → 近期检验未见超出参考范围的指标。
+ */
+export function judgeLabInterpretation(
+  labs: LabRecord[],
+  evaluations: DeterministicSnapshot['labEvaluations'],
+): LabInterpretationState {
+  if (labs.length === 0) return 'no_records';
+  const judgeable = evaluations.filter(
+    (item) => item.status === 'normal' || item.status === 'high' || item.status === 'low' || item.status === 'red_flag',
+  );
+  if (judgeable.length === 0) return 'no_reference';
+  return 'in_range';
+}
+
 export const FOLLOW_UP_APPEAL_OPTIONS = [
   '评估当前疗效',
   '咨询能否减停药',
@@ -255,6 +282,8 @@ export interface FollowUpSummaryPayload {
   sceneHeadline: string;
   timeline: FollowUpTimelineNode[];
   abnormalLabs: DeterministicSnapshot['labEvaluations'];
+  /** 检验判读三态（无记录 / 无参考区间 / 均在参考范围内） */
+  labInterpretation: LabInterpretationState;
   trendAlerts: DeterministicSnapshot['trendAlerts'];
   feverCurve: { recordedAt: string; temperature: number }[];
   antipyreticStatus: AntipyreticGuardStatus[];
@@ -553,6 +582,7 @@ export function buildFollowUpSummary(
     sceneHeadline,
     timeline,
     abnormalLabs,
+    labInterpretation: judgeLabInterpretation(labs, snapshot.labEvaluations),
     trendAlerts,
     feverCurve,
     antipyreticStatus,

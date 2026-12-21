@@ -12,6 +12,9 @@ import {
 import {
   buildDeterministicSnapshot,
   computeMedStats,
+  judgeLabInterpretation,
+  LAB_INTERPRETATION_TEXT,
+  type LabInterpretationState,
 } from '../engine/snapshotBuilder';
 import {
   GUIDELINE_POOL_SIZE,
@@ -244,6 +247,15 @@ export default function EnginePerspective({
     [snapshot],
   );
 
+  /** 检验判读三态：零记录 / 无有效参考区间 / 均在参考范围内（与复诊摘要口径一致）。 */
+  const labInterpretation: LabInterpretationState = useMemo(
+    () =>
+      snapshot
+        ? judgeLabInterpretation(labs, snapshot.labEvaluations)
+        : 'no_records',
+    [snapshot, labs],
+  );
+
   /** V5.1 P0-3：证据卡含可展开证据摘录；引用聚焦时自动展开。 */
   const renderEvidenceCard = (hit: RagTraceHit) => {
     const expanded = expandedIds.includes(hit.id);
@@ -366,7 +378,10 @@ export default function EnginePerspective({
                       <p className="text-[10px] text-slate-400">
                         近 7 天服药依从性
                       </p>
-                      <p className="mt-0.5 text-lg font-bold text-slate-900">
+                      <p
+                        className="mt-0.5 text-lg font-bold text-slate-900"
+                        data-engine-adherence={snapshot.adherence7dPercent ?? ''}
+                      >
                         {snapshot.adherence7dPercent != null
                           ? `${snapshot.adherence7dPercent}%`
                           : '—'}
@@ -409,7 +424,7 @@ export default function EnginePerspective({
                       ))
                     ) : (
                       <p className="rounded-xl bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-700 ring-1 ring-emerald-100">
-                        近期检验未见超出参考范围的指标
+                        {LAB_INTERPRETATION_TEXT[labInterpretation]}
                       </p>
                     )}
                     {trends.map((trend) => (

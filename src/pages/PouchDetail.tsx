@@ -1798,7 +1798,10 @@ export default function PouchDetail({
                 </h3>
                 <p className={subText}>每日定时用药时段统计，PRN 不计入</p>
               </div>
-              <span className="text-xl font-bold text-teal-700">
+              <span
+                className="text-xl font-bold text-teal-700"
+                data-med-adherence={medStats.adherence ?? ''}
+              >
                 {medStats.adherence != null ? `${medStats.adherence}%` : '—'}
               </span>
             </div>

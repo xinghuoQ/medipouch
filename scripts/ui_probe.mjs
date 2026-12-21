@@ -1410,6 +1410,20 @@ async function main() {
       const match = text.match(/还有 (\d+) 个时段待服药/);
       return match ? Number(match[1]) : 0;
     };
+    const readLeftAdherence = async () => {
+      const raw = await page
+        .locator('[data-med-adherence]')
+        .first()
+        .getAttribute('data-med-adherence');
+      return raw === null || raw === '' ? null : Number(raw);
+    };
+    const readRightAdherence = async () => {
+      const raw = await page
+        .locator('[data-engine-adherence]')
+        .first()
+        .getAttribute('data-engine-adherence');
+      return raw === null || raw === '' ? null : Number(raw);
+    };
     const waitEngine = async (ddi, pending) =>
       page
         .waitForFunction(
@@ -1471,6 +1485,19 @@ async function main() {
       'P0-2 基线同源：左 DDI=右 DDI、左今日待服=右今日待服',
       baseLeftDdi === baseRightDdi && baseLeftPending === baseRightPending,
       `left(ddi=${baseLeftDdi},pending=${baseLeftPending}) right(ddi=${baseRightDdi},pending=${baseRightPending})`,
+    );
+
+    // 初始「近 7 天服药依从性」：爸爸页面左/右两侧均须为真实值（≥70%，严禁 0%）
+    const dadAdherenceLeft = await readLeftAdherence();
+    const dadAdherenceRight = await readRightAdherence();
+    check(
+      '初始近 7 天服药依从性：左/右一致且 ≥70%（严禁 0%）',
+      dadAdherenceLeft !== null &&
+        dadAdherenceRight !== null &&
+        dadAdherenceLeft >= 70 &&
+        dadAdherenceRight >= 70 &&
+        dadAdherenceLeft === dadAdherenceRight,
+      `left=${dadAdherenceLeft}% right=${dadAdherenceRight}%`,
     );
 
     // 加药（每日 2 次）：录入表单时段预览即时同步为 早+晚

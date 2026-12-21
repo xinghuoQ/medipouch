@@ -6,6 +6,7 @@ import {
 } from 'react';
 import {
   buildFollowUpSummary,
+  LAB_INTERPRETATION_TEXT,
   type FollowUpSummaryPayload,
 } from '../engine/snapshotBuilder';
 import { getLabRefById, pickRange } from '../engine/labEvaluator';
@@ -706,7 +707,7 @@ export default function FollowUpSummaryCard({
             );
           })
         ) : (
-          <div style={emptyTextStyle}>近期检验未见超出参考范围的指标</div>
+          <div style={emptyTextStyle}>{LAB_INTERPRETATION_TEXT[summary.labInterpretation]}</div>
         )}
         <div style={{ ...subLabelStyle, marginTop: 8 }}>当前主诉</div>
         <div style={{ ...bodyTextStyle, fontWeight: 600 }}>{summary.chiefComplaint}</div>
