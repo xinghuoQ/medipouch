@@ -110,8 +110,8 @@ export default function App() {
     members.find((member) => member.id === focusMemberId) ?? null;
 
   return (
-    <div className="lg:flex lg:min-h-dvh lg:items-start lg:justify-center lg:gap-6 lg:bg-slate-100/80 lg:px-4 lg:py-6">
-      <div className="relative mx-auto min-h-dvh w-full max-w-[430px] md:shadow-[0_0_40px_rgba(15,23,42,0.10)] md:ring-1 md:ring-slate-200/60 lg:mx-0 lg:h-[calc(100dvh-3rem)] lg:min-h-0 lg:overflow-hidden lg:rounded-[28px] lg:bg-white lg:shadow-[0_16px_60px_rgba(15,23,42,0.16)] lg:ring-slate-300/70">
+    <div className="lg:flex lg:min-h-dvh lg:items-start lg:justify-center lg:gap-4 lg:bg-slate-100/80 lg:px-4 lg:py-6">
+      <div className="relative mx-auto min-h-dvh w-full max-w-[430px] md:shadow-[0_0_40px_rgba(15,23,42,0.10)] md:ring-1 md:ring-slate-200/60 lg:h-[calc(100dvh-3rem)] lg:min-h-0 lg:overflow-hidden lg:rounded-[28px] lg:bg-white lg:shadow-[0_16px_60px_rgba(15,23,42,0.16)] lg:ring-slate-300/70">
       <div className="lg:h-full lg:overflow-y-auto">
       {view.name === 'shelf' && (
         <ShelfHome
