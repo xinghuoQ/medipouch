@@ -15,6 +15,7 @@ import guidelineDb from '../data/guidelineRagDb.json';
 import { db } from '../db/dexieDb';
 import {
   checkMedicationSafety,
+  parseDrugName,
   type DrugEntry,
 } from '../engine/cdssChecker';
 import { buildDeterministicSnapshot } from '../engine/snapshotBuilder';
@@ -91,7 +92,7 @@ interface KnowledgeLookupModalProps {
   defaultMemberId?: string;
   onClose: () => void;
   /** 📷 拍照识药：跳转 CaptureFlow 药盒模式。 */
-  onCaptureDrug?: () => void;
+  onCaptureDrug?: (memberId?: string) => void;
   /** 从检验卡「端侧 RAG 指南依据」进入时预填指南检索词并直达指南 tab。 */
   initialGuideQuery?: string;
   /** V5.1 P1-1：成员切换回传 App，右栏透视台成员/CDSS/RAG 同步同一成员。 */
@@ -101,18 +102,27 @@ interface KnowledgeLookupModalProps {
 function matchesDrug(drug: LeafletEntry, query: string): boolean {
   const key = query.trim().toLowerCase();
   if (!key) return true;
-  return (
-    drug.genericName.toLowerCase().includes(key) ||
-    drug.brandNames.some((brand) => brand.toLowerCase().includes(key)) ||
-    drug.activeIngredients.some((ingredient) =>
-      ingredient.toLowerCase().includes(key),
-    ) ||
-    drug.category.toLowerCase().includes(key) ||
-    (drug.appearanceTag ?? '').toLowerCase().includes(key) ||
-    drug.usageSummary.toLowerCase().includes(key) ||
-    (drug.searchKeywords ?? []).some((keyword) =>
-      keyword.toLowerCase().includes(key),
-    )
+  // P0-02：搜索词含规格/包装/括号时按规范化候选文本匹配
+  const parsed = parseDrugName(query);
+  const keys = [
+    key,
+    ...parsed.candidates.map((candidate) => candidate.toLowerCase()),
+  ].filter((item) => item.length > 0);
+  const haystacks = [
+    drug.genericName,
+    ...drug.brandNames,
+    ...drug.activeIngredients,
+    drug.category,
+    drug.appearanceTag ?? '',
+    drug.usageSummary,
+    ...(drug.searchKeywords ?? []),
+  ].map((item) => item.toLowerCase());
+  return keys.some((candidate) =>
+    haystacks.some(
+      (haystack) =>
+        haystack.includes(candidate) ||
+        (candidate.length >= 3 && haystack.length >= 3 && candidate.includes(haystack)),
+    ),
   );
 }
 
@@ -603,7 +613,7 @@ export default function KnowledgeLookupModal({
                     <button
                       type="button"
                       data-capture-drug
-                      onClick={onCaptureDrug}
+                      onClick={() => onCaptureDrug(selectedMember?.id)}
                       className="flex h-11 shrink-0 items-center gap-1 rounded-xl bg-teal-600 px-3 text-xs font-semibold text-white active:bg-teal-700"
                     >
                       📷 拍照识药

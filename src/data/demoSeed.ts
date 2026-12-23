@@ -950,12 +950,6 @@ async function enrichV3Data(): Promise<void> {
 
   const dad = await db.members.get('m_dad');
   if (dad?.isDemo) {
-    if (!dad.surgeries?.length) {
-      await db.members.update('m_dad', {
-        surgeries: ['2019年 腹腔镜胆囊切除术'],
-        transfusions: ['无输血史'],
-      });
-    }
     if (!(await db.medications.get('med_dad_atorvastatin'))) {
       const statin = demoMedications.find((m) => m.id === 'med_dad_atorvastatin');
       if (statin) await db.medications.put(statin);
@@ -964,12 +958,6 @@ async function enrichV3Data(): Promise<void> {
 
   const baby = await db.members.get('m_baby');
   if (!baby?.isDemo) return;
-  if (!baby.surgeries?.length) {
-    await db.members.update('m_baby', {
-      surgeries: ['无手术史'],
-      transfusions: ['无输血史'],
-    });
-  }
 
   const today = localDateStr(new Date());
   const dueIn7 = localDateStr(daysFromNow(7));
@@ -1104,18 +1092,7 @@ async function enrichV4Data(): Promise<void> {  for (const member of demoMembers
   for (const visit of v4Visits) await putIfAbsent(db.visits, visit);
   for (const lab of v4LabRecords) await putIfAbsent(db.labRecords, lab);
 
-  // 妈妈演示档案：无损补齐过敏/手术/输血/甲减（仅演示成员且字段缺失时）
-  const mom = await db.members.get('m_mom');
-  if (mom?.isDemo) {
-    const patch: Partial<MemberPouch> = {};
-    if (!mom.allergies.length) patch.allergies = ['磺胺类药物'];
-    if (!mom.surgeries?.length) patch.surgeries = ['2017年 腹腔镜子宫肌瘤剔除术'];
-    if (!mom.transfusions?.length) patch.transfusions = ['无输血史'];
-    if (!mom.chronicConditions.includes('甲状腺功能减退')) {
-      patch.chronicConditions = [...mom.chronicConditions, '甲状腺功能减退'];
-    }
-    if (Object.keys(patch).length) await db.members.update('m_mom', patch);
-  }
+  // P0-05：不再对用户已编辑的演示成员字段做静默回填覆盖（妈妈过敏/慢病等）。
 
   // 爸爸既有 3 种在用药：仅补缺失的 course/efficacyNote（不覆盖用户编辑）
   const dadMedNotes: Record<string, { course: string; efficacyNote: string }> = {
@@ -1354,6 +1331,12 @@ async function reanchorDemoCheckIns(): Promise<void> {
   });
 }
 
+/**
+ * P0-05：清空全部数据后写入持久化标记，重启后严禁自动补回示例数据。
+ * 该标记在「空库导入加密备份成功」或用户主动「恢复默认示例家庭数据」时清除。
+ */
+export const USER_CLEARED_DEMO_KEY = 'userClearedDemo';
+
 /** 清空全部档案数据（保留 BYOK 等设置），并阻止下次启动自动初始化。 */
 export async function clearAllData(): Promise<void> {
   await db.transaction(
@@ -1362,17 +1345,19 @@ export async function clearAllData(): Promise<void> {
     async () => {
       for (const table of DATA_TABLES) await table.clear();
       await db.appSettings.put({ key: 'seedVersion', value: SEED_VERSION });
+      await db.appSettings.put({ key: USER_CLEARED_DEMO_KEY, value: 'true' });
     },
   );
 }
 
-/** 恢复默认五口三代示例家庭：先清空现有数据，再重新播种。 */
+/** 恢复默认五口三代示例家庭：先清空现有数据，再重新播种（并清除「已清空」标记）。 */
 export async function resetToDefaultData(): Promise<void> {
   await db.transaction(
     'rw',
     [...DATA_TABLES, db.appSettings],
     async () => {
       for (const table of DATA_TABLES) await table.clear();
+      await db.appSettings.delete(USER_CLEARED_DEMO_KEY);
       await db.members.bulkPut(demoMembers);
       await db.visits.bulkPut(demoVisits);
       await db.labRecords.bulkPut(demoLabRecords);
@@ -1386,27 +1371,47 @@ export async function resetToDefaultData(): Promise<void> {
 }
 
 /**
- * 幂等播种：appSettings.seedVersion 防重复；V3→V4 升级仅补缺失记录（固定主键），
- * 用户新增/编辑的记录永不覆盖。V3/V4 富化每次启动都执行（幂等）。
+ * 幂等播种：仅「首次全新访问 / 版本升级 / 用户主动恢复示例」时生成示例数据。
+ * P0-05：用户清空后（userClearedDemo 标记）直接跳过全部补种与回填；
+ * 已初始化后的普通重启不再 putIfAbsent 示例记录或覆盖用户已编辑成员字段。
  */
 export async function seedDemoData(): Promise<void> {
   await db.transaction(
     'rw',
     [...DATA_TABLES, db.appSettings],
     async () => {
-      // 旧演示数据迁移：宝宝档案袋奶黄 → 天空蓝（奶奶使用奶黄）
-      const baby = await db.members.get('m_baby');
-      if (baby?.isDemo && baby.themeColor === 'yellow') {
-        await db.members.update('m_baby', { themeColor: 'sky' });
+      // P0-05：用户主动清空后，严禁自动补回示例数据（直到导入备份或主动恢复示例）
+      const cleared = await db.appSettings.get(USER_CLEARED_DEMO_KEY);
+      if (cleared?.value === 'true') return;
+
+      const current = await db.appSettings.get('seedVersion');
+      const initialized = current?.value === SEED_VERSION;
+
+      if (!initialized) {
+        // 首次/升级播种：先写入成员，确保 V3/V4 富化在首次启动即可补齐宝宝生长曲线等种子数据
+        for (const member of demoMembers) await putIfAbsent(db.members, member);
+
+        // 旧演示数据迁移：宝宝档案袋奶黄 → 天空蓝（奶奶使用奶黄）
+        const baby = await db.members.get('m_baby');
+        if (baby?.isDemo && baby.themeColor === 'yellow') {
+          await db.members.update('m_baby', { themeColor: 'sky' });
+        }
+
+        await enrichV3Data();
+        await enrichV4Data();
+
+        // V4 升级：基础记录缺失才写入，不覆盖用户编辑
+        for (const visit of demoVisits) await putIfAbsent(db.visits, visit);
+        for (const lab of demoLabRecords) await putIfAbsent(db.labRecords, lab);
+        for (const med of demoMedications) await putIfAbsent(db.medications, med);
+        for (const vital of demoVitals) await putIfAbsent(db.vitals, vital);
+        await db.appSettings.put({ key: 'seedVersion', value: SEED_VERSION });
       }
 
       // V4.5：PIN 锁已全面移除，清除存量记录遗留的 pinHash（幂等）
       await db.members.toCollection().modify((member) => {
         delete (member as MemberPouch & { pinHash?: string }).pinHash;
       });
-
-      await enrichV3Data();
-      await enrichV4Data();
 
       // P0-3 存量迁移：频次「每日 N 次」但时段不足 N 的药补齐规范时段（幂等，不动打卡记录）
       await db.medications.toCollection().modify((med) => {
@@ -1416,17 +1421,6 @@ export async function seedDemoData(): Promise<void> {
 
       // 演示打卡日期重锚（幂等）：旧缓存写死的打卡日期已滑出近 7 天窗口 → 依从性 0%
       await reanchorDemoCheckIns();
-
-      const current = await db.appSettings.get('seedVersion');
-      if (current?.value === SEED_VERSION) return;
-
-      // V4 升级：基础记录缺失才写入，不覆盖用户编辑
-      for (const member of demoMembers) await putIfAbsent(db.members, member);
-      for (const visit of demoVisits) await putIfAbsent(db.visits, visit);
-      for (const lab of demoLabRecords) await putIfAbsent(db.labRecords, lab);
-      for (const med of demoMedications) await putIfAbsent(db.medications, med);
-      for (const vital of demoVitals) await putIfAbsent(db.vitals, vital);
-      await db.appSettings.put({ key: 'seedVersion', value: SEED_VERSION });
     },
   );
 }

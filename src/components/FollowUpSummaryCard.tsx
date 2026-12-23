@@ -398,6 +398,75 @@ export default function FollowUpSummaryCard({
   const photoByStage = (stage: FollowUpPhotoStage) =>
     summary.photos.find((photo) => photo.stage === stage) ?? null;
 
+  // P1-02：本次复诊 10 秒速览（网页预览与 PNG 导出同源 DOM）
+  const activeMedCount = meds.filter((med) => med.isActive).length;
+  const reconcileTakingBoth = reconciliations.some(
+    (pair) => pair.status === 'taking_both',
+  );
+  const reconcileBrief =
+    reconciliations.length === 0
+      ? '暂无待核对用药差异'
+      : reconciliations
+          .map((pair) => {
+            const activeBrand = pair.active.drugName.replace(/（.*）$/, '');
+            const purchaseBrand = pair.purchase.drugName.replace(/（.*）$/, '');
+            if (pair.status === 'taking_both') {
+              return `家属自述同服 ${activeBrand} × ${purchaseBrand}（同含${pair.activeIngredient}），疑似重复用药，请优先核对`;
+            }
+            return `待核对 ${reconciliations.length} 笔用药差异：在服 ${activeBrand} × 医保购药 ${purchaseBrand}（同含${pair.activeIngredient}）`;
+          })
+          .join('；');
+  const labsBrief =
+    labs.length === 0
+      ? '暂无检验记录'
+      : summary.trendAlerts.length > 0
+        ? summary.trendAlerts[0].summary
+        : summary.abnormalLabs.length > 0
+          ? `近期 ${summary.abnormalLabs.length} 项指标异常，请结合趋势复核`
+          : summary.labInterpretation === 'no_reference'
+            ? LAB_INTERPRETATION_TEXT.no_reference
+            : '已录入检验记录，暂未见异常趋势';
+  const appealBriefParts = [
+    ...draft.appeals,
+    draft.customAppeal.trim(),
+  ].filter(Boolean);
+  const appealBrief =
+    appealBriefParts.length > 0 ? appealBriefParts.join('、') : '待补充';
+  const chronicBrief =
+    summary.member.chronicConditions.length > 0
+      ? summary.member.chronicConditions.join('、')
+      : '暂无慢病';
+  const briefRows: {
+    key: string;
+    label: string;
+    value: string;
+    tone: 'danger' | 'normal';
+  }[] = [
+    {
+      key: 'reconcile',
+      label: '优先核对',
+      value: reconcileBrief,
+      tone:
+        reconciliations.length > 0 || reconcileTakingBoth ? 'danger' : 'normal',
+    },
+    {
+      key: 'labs',
+      label: '近期变化',
+      value: labsBrief,
+      tone:
+        summary.trendAlerts.length > 0 || summary.abnormalLabs.length > 0
+          ? 'danger'
+          : 'normal',
+    },
+    { key: 'appeals', label: '家属本次诉求', value: appealBrief, tone: 'normal' },
+    {
+      key: 'profile',
+      label: '关键画像',
+      value: `${summary.member.age} 岁｜${chronicBrief}｜在服 ${activeMedCount} 种`,
+      tone: 'normal',
+    },
+  ];
+
   const genderLabel = member.gender === 'male' ? '男' : '女';
   const showPhotoModule = summary.hasPhotos;
   // V5.1 P1-3：顺序编号 01-04 固定，照片模块动态插为 05，后续模块顺延不跳号
@@ -510,6 +579,90 @@ export default function FollowUpSummaryCard({
           🟢 无已知药物过敏 · 无高危用药提醒
         </div>
       )}
+      {/* P1-02：医生 10 秒速览顶卡（位于 01-06 摘要区块最上方，PNG 同源导出） */}
+      <div
+        data-ten-second-brief
+        style={{
+          background: '#0f172a',
+          borderRadius: 12,
+          color: '#f8fafc',
+          marginTop: 10,
+          padding: '10px 12px',
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            marginBottom: 6,
+          }}
+        >
+          <span style={{ fontSize: 12.5, fontWeight: 800, letterSpacing: 0.4 }}>
+            本次复诊 10 秒速览
+          </span>
+          <span
+            style={{
+              background: reconcileTakingBoth ? '#dc2626' : '#0d9488',
+              borderRadius: 999,
+              color: '#ffffff',
+              fontSize: 9.5,
+              fontWeight: 700,
+              padding: '2px 8px',
+              flexShrink: 0,
+            }}
+          >
+            医生先看这里
+          </span>
+        </div>
+        {briefRows.map((row) => {
+          const highlight = row.tone === 'danger';
+          return (
+            <div
+              key={row.key}
+              data-brief-row={row.key}
+              style={{
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: 8,
+                background: highlight ? '#7f1d1d' : 'rgba(255,255,255,0.08)',
+                border: highlight
+                  ? '1px solid #fca5a5'
+                  : '1px solid rgba(255,255,255,0.12)',
+                borderRadius: 8,
+                marginTop: 4,
+                padding: '5px 8px',
+                lineHeight: 1.55,
+              }}
+            >
+              <span
+                style={{
+                  color: highlight ? '#fecaca' : '#94a3b8',
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  flexShrink: 0,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {row.label}
+              </span>
+              <span
+                style={{
+                  color: highlight ? '#ffffff' : '#e2e8f0',
+                  fontSize: 11,
+                  fontWeight: highlight ? 700 : 500,
+                  minWidth: 0,
+                  wordBreak: 'break-word',
+                }}
+              >
+                {row.value}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+
       {/* 01 基本信息与既往史（V5.1：顺序编号首位，关键风险已置顶横幅） */}
       <ModuleBlock no="01" title="基本信息与既往史">
         <div style={{ ...bodyTextStyle, fontWeight: 600 }}>

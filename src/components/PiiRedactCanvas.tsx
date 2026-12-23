@@ -16,6 +16,8 @@ export interface PiiRedactCanvasHandle {
 
 interface PiiRedactCanvasProps {
   imageSrc: string;
+  /** P0-08：实际涂抹状态变化回调（用于动态切换识别按钮文案）。 */
+  onMaskedChange?: (masked: boolean) => void;
 }
 
 interface Point {
@@ -63,13 +65,17 @@ function drawStrokes(
 
 /** 隐私涂抹画布：手指/鼠标黑条笔刷遮盖姓名、证件号、就诊号后再上传。 */
 const PiiRedactCanvas = forwardRef<PiiRedactCanvasHandle, PiiRedactCanvasProps>(
-  function PiiRedactCanvas({ imageSrc }, ref) {
+  function PiiRedactCanvas({ imageSrc, onMaskedChange }, ref) {
     const wrapperRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const imageRef = useRef<HTMLImageElement | null>(null);
     const currentStrokeRef = useRef<Point[] | null>(null);
     const [strokes, setStrokes] = useState<Point[][]>([]);
     const [display, setDisplay] = useState<{ w: number; h: number } | null>(null);
+
+    useEffect(() => {
+      onMaskedChange?.(strokes.length > 0);
+    }, [strokes.length, onMaskedChange]);
 
     const redraw = useCallback(() => {
       const canvas = canvasRef.current;

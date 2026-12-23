@@ -1,10 +1,18 @@
 import type { DeterministicSnapshot, Gender, LabRecord } from '../types';
-import { getLabRefById, pickRange, resolveLabRef } from './labEvaluator';
+import {
+  getLabRefById,
+  normalizeLabMeasurement,
+  normalizeUnit,
+  pickRange,
+  resolveLabRef,
+} from './labEvaluator';
 
 export interface SeriesPoint {
   date: string;
   value: number;
   hospital: string;
+  /** P0-01：归一化后的单位，用于防止不同单位原始数值直接连线。 */
+  unit?: string;
 }
 
 export type TrendAlertKind =
@@ -19,7 +27,7 @@ export interface TrendResult {
 
 const STABLE: TrendResult = { trendAlert: 'stable', summary: '' };
 
-/** 跨院纵贯序列：按 canonicalId 归一后按日期升序排列。 */
+/** 跨院纵贯序列：按 canonicalId 归一后按日期升序排列；单位无法安全换算的点不入序列。 */
 export function collectSeries(
   labs: LabRecord[],
   canonicalId: string,
@@ -30,14 +38,30 @@ export function collectSeries(
       if (item.value == null) continue;
       const ref = resolveLabRef(item);
       if (ref?.canonicalId !== canonicalId) continue;
+      const normalized = normalizeLabMeasurement(
+        { unit: item.unit, value: item.value },
+        ref,
+      );
+      if (normalized.uncertain) continue;
       points.push({
         date: record.testDate,
-        value: item.value,
+        value: normalized.value,
         hospital: record.hospital,
+        unit: normalized.unit,
       });
     }
   }
   return points.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/** 序列单位一致性校验：存在多种无法统一的单位时禁止连线计算趋势。 */
+function hasMixedUnits(points: SeriesPoint[]): boolean {
+  const units = new Set(
+    points
+      .map((point) => (point.unit ? normalizeUnit(point.unit) : ''))
+      .filter((unit) => unit !== ''),
+  );
+  return units.size > 1;
 }
 
 /**
@@ -45,6 +69,7 @@ export function collectSeries(
  * - 最近 ≥3 点严格递增，且最新值进入上限 10% 区间（>= high*0.9），
  *   或累计升幅 >= 参考跨度 25% → rising_toward_limit（即使最新值仍在正常范围内）。
  * - 对称规则判定 falling_toward_limit。
+ * - P0-01：若输入序列仍混有不同单位（未归一），直接返回 stable，绝不跨单位连线。
  */
 export function analyzeTrend(
   points: SeriesPoint[],
@@ -52,6 +77,7 @@ export function analyzeTrend(
   meta?: { label?: string; unit?: string },
 ): TrendResult {
   if (points.length < 3) return STABLE;
+  if (hasMixedUnits(points)) return STABLE;
 
   /** 文案带标准指标名（缩写）、完整数值序列与单位；多医院来源标注「跨院」。 */
   const describeRun = (
@@ -136,11 +162,18 @@ export function buildTrendAlerts(
       if (item.value == null) continue;
       const ref = resolveLabRef(item);
       if (!ref || ref.isBmi) continue;
+      const normalized = normalizeLabMeasurement(
+        { unit: item.unit, value: item.value },
+        ref,
+      );
+      // P0-01：单位不匹配且无法安全换算 → 不纳入趋势，避免把不同单位数值连线。
+      if (normalized.uncertain) continue;
       const points = groups.get(ref.canonicalId) ?? [];
       points.push({
         date: record.testDate,
-        value: item.value,
+        value: normalized.value,
         hospital: record.hospital,
+        unit: normalized.unit,
       });
       groups.set(ref.canonicalId, points);
     }

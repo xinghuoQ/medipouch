@@ -21,8 +21,10 @@ import PiiRedactCanvas, {
 } from '../components/PiiRedactCanvas';
 import { db } from '../db/dexieDb';
 import {
+  DRUG_RULE_UNMATCHED_TEXT,
   checkMedicareImport,
   checkMedicationSafety,
+  isCandidateDrugRuleMatched,
   resolveDrugEntry,
   type MedicareDrugCheck,
 } from '../engine/cdssChecker';
@@ -320,6 +322,8 @@ interface CaptureFlowProps {
   onMemberChange?: (memberId: string) => void;
   /** 从「📷 拍照识药」进入时直达药盒模式。 */
   initialDocType?: CaptureDocType;
+  /** P0-06：跨页面进入时默认继承当前活跃成员 ID。 */
+  initialMemberId?: string;
 }
 
 export default function CaptureFlow({
@@ -328,8 +332,14 @@ export default function CaptureFlow({
   onSaved,
   onMemberChange,
   initialDocType,
+  initialMemberId,
 }: CaptureFlowProps) {
-  const [memberId, setMemberId] = useState(members[0]?.id ?? '');
+  const [memberId, setMemberId] = useState(() => {
+    if (initialMemberId && members.some((m) => m.id === initialMemberId)) {
+      return initialMemberId;
+    }
+    return members[0]?.id ?? '';
+  });
   const [step, setStep] = useState<Step>('start');
   const [rawImage, setRawImage] = useState<string | null>(null);
   const [maskedImage, setMaskedImage] = useState<string | null>(null);
@@ -352,6 +362,7 @@ export default function CaptureFlow({
   const [medicareVisits, setMedicareVisits] = useState<MedicareVisitRow[]>([]);
   const [medicareYear, setMedicareYear] = useState<string | null>(null);
   const [extractingLabel, setExtractingLabel] = useState('正在识别单据…');
+  const [hasMask, setHasMask] = useState(false);
   const redactRef = useRef<PiiRedactCanvasHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -359,12 +370,23 @@ export default function CaptureFlow({
   const age = member ? new Date().getFullYear() - member.birthYear : 0;
 
   useEffect(() => {
-    if (!memberId && members[0]) setMemberId(members[0].id);
-  }, [members, memberId]);
+    if (members.length === 0) return;
+    const preferred =
+      initialMemberId && members.some((m) => m.id === initialMemberId)
+        ? initialMemberId
+        : members[0].id;
+    if (!memberId || !members.some((m) => m.id === memberId)) {
+      setMemberId(preferred);
+    }
+  }, [members, memberId, initialMemberId]);
 
   useEffect(() => {
     if (memberId) onMemberChange?.(memberId);
   }, [memberId, onMemberChange]);
+
+  useEffect(() => {
+    if (step !== 'redact') setHasMask(false);
+  }, [step]);
 
   useEffect(() => {
     let cancelled = false;
@@ -679,6 +701,18 @@ export default function CaptureFlow({
       member.allergies,
     );
   }, [step, docType, drugForm, activeMeds, member]);
+
+  const drugRuleUnmatched = useMemo(() => {
+    if (step !== 'hitl' || docType !== 'drug_box') return false;
+    const brand = drugForm.brandName.trim();
+    const generic = drugForm.genericName.trim();
+    if (!brand && !generic) return false;
+    return !isCandidateDrugRuleMatched({
+      brandName: brand,
+      genericName: generic || undefined,
+      activeIngredients: splitIngredients(drugForm.activeIngredients),
+    });
+  }, [step, docType, drugForm]);
 
   const hasCritical = drugAlerts.some((alert) => alert.severity === 'critical');
 
@@ -1123,13 +1157,23 @@ export default function CaptureFlow({
               </div>
             </div>
           )}
-          <PiiRedactCanvas ref={redactRef} imageSrc={rawImage} />
+          <PiiRedactCanvas
+            ref={redactRef}
+            imageSrc={rawImage}
+            onMaskedChange={setHasMask}
+          />
           <button
             type="button"
             onClick={() => void runExtract()}
-            className="flex h-12 w-full items-center justify-center rounded-2xl bg-teal-600 text-[15px] font-bold text-white shadow-sm active:bg-teal-700"
+            className="flex h-12 w-full items-center justify-center rounded-2xl bg-teal-600 px-2 text-center text-[14px] font-bold leading-tight text-white shadow-sm active:bg-teal-700"
           >
-            {medicareMode ? '开始批量提取（已遮罩隐私）' : '开始识别（已遮罩隐私）'}
+            {medicareMode
+              ? hasMask
+                ? '开始批量提取（已涂抹隐私遮罩）'
+                : '开始批量提取（未涂抹遮罩，上传前请确认不含隐私）'
+              : hasMask
+                ? '开始识别（已涂抹隐私遮罩）'
+                : '开始识别（未涂抹遮罩，上传前请确认不含隐私）'}
           </button>
           <button
             type="button"
@@ -1289,6 +1333,22 @@ export default function CaptureFlow({
               </div>
             )}
           </section>
+
+          {docType === 'drug_box' && drugRuleUnmatched && (
+            <div
+              role="alert"
+              data-drug-unmatched
+              className="rounded-2xl border border-amber-200 bg-amber-50 p-3 text-amber-800"
+            >
+              <p className="flex items-center gap-1.5 text-sm font-bold">
+                <AlertTriangle size={16} className="shrink-0" />
+                {DRUG_RULE_UNMATCHED_TEXT}
+              </p>
+              <p className="mt-1 text-[12px] leading-5">
+                请补全通用名或活性成分后重新核对，或直接咨询医生/药师；未匹配不代表已通过安全检查。
+              </p>
+            </div>
+          )}
 
           {docType === 'drug_box' && drugAlerts.length > 0 && (
             <div className="space-y-2">
@@ -1733,7 +1793,7 @@ export default function CaptureFlow({
               <Loader2 size={18} className="animate-spin" />
             ) : docType === 'drug_box' && hasCritical
               ? '已拦截 · 请先咨询医生或药师'
-              : '核对无误，存入档案袋'}
+              : `核对无误，存入档案袋（${member?.name ?? '当前成员'}）`}
           </button>
           <button
             type="button"
@@ -2032,7 +2092,7 @@ export default function CaptureFlow({
               <Loader2 size={18} className="animate-spin" />
             ) : medicareHasCritical
               ? '已拦截 · 请先咨询医生或药师'
-              : '核对无误，批量存入档案袋'}
+              : `核对无误，批量存入档案袋（${member?.name ?? '当前成员'}）`}
           </button>
           <button
             type="button"

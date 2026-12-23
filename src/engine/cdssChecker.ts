@@ -37,15 +37,106 @@ export interface CandidateMedication {
 const drugs = (drugDb as { drugs: DrugEntry[] }).drugs;
 const ddiPairs = (drugDb as { ddiPairs: DdiPair[] }).ddiPairs;
 
-/** 按商品名 / 通用名 / 活性成分查药品规则库。 */
-export function resolveDrugEntry(name: string): DrugEntry | undefined {
-  const key = name.trim().toLowerCase();
+/** P0-02：药名解析后无法在本地 94 药白名单可靠匹配时的统一提示。 */
+export const DRUG_RULE_UNMATCHED_TEXT =
+  '不在本地规则库内，尚未完成自动冲突核对';
+
+export interface ParsedDrugName {
+  raw: string;
+  /** 去掉规格/包装与括号后的主文本（括号内外以空格连接）。 */
+  cleaned: string;
+  outsideBrackets: string;
+  insideBrackets: string[];
+  /** 依次用于匹配商品名 / 通用名 / 活性成分的候选文本。 */
+  candidates: string[];
+}
+
+const BRACKET_RE = /[（(]([^（）()]*)[）)]/g;
+
+/** 剥离剂量规格（5mg、0.5g、100μg、10ml 等）与包装数量（×7片、28粒/盒 等）。 */
+function stripDoseAndPackaging(text: string): string {
+  return text
+    .replace(
+      /(?:[×xX*]\s*\d+(?:\.\d+)?\s*(?:片|粒|袋|支|瓶|丸|包|板)|(?<![A-Za-z0-9])\d+(?:\.\d+)?\s*(?:片|粒|袋|支|瓶|丸|包|板))\s*(?:\/\s*(?:盒|瓶|袋|板))?/g,
+      ' ',
+    )
+    .replace(
+      /(?<![A-Za-z])\d+(?:\.\d+)?\s*(?:mcg|μg|ug|mg|g|ml|mL|iu|IU|万?单位|u)(?![A-Za-z])/gi,
+      ' ',
+    )
+    .replace(/[×*]\s*\d+(?:\.\d+)?/g, ' ')
+    .replace(/[×*]/g, ' ')
+    .replace(/[\s·•\-—_]+/g, ' ')
+    .trim();
+}
+
+/** P0-02：药名规范化解析——分别提取括号内外文本并剥离规格/包装数量。 */
+export function parseDrugName(rawName: string): ParsedDrugName {
+  const raw = rawName.trim();
+  const insideBrackets: string[] = [];
+  const outsideRaw = raw.replace(BRACKET_RE, (_match, inner: string) => {
+    const cleanedInner = stripDoseAndPackaging(inner);
+    if (cleanedInner) insideBrackets.push(cleanedInner);
+    return ' ';
+  });
+  const outsideBrackets = stripDoseAndPackaging(outsideRaw);
+  const candidates: string[] = [];
+  for (const part of [outsideBrackets, ...insideBrackets]) {
+    if (part) candidates.push(part);
+  }
+  for (const token of outsideBrackets.split(/\s+/)) {
+    if (token && !candidates.includes(token)) candidates.push(token);
+  }
+  return {
+    raw,
+    cleaned: [outsideBrackets, ...insideBrackets].filter(Boolean).join(' '),
+    outsideBrackets,
+    insideBrackets,
+    candidates: [...new Set(candidates.filter(Boolean))],
+  };
+}
+
+function drugNames(drug: DrugEntry): string[] {
+  return [drug.genericName, ...drug.brandNames, ...drug.activeIngredients].map(
+    (name) => name.trim().toLowerCase(),
+  );
+}
+
+function matchDrugEntryByKey(rawKey: string): DrugEntry | undefined {
+  const key = rawKey.trim().toLowerCase();
   if (!key) return undefined;
-  return drugs.find(
-    (drug) =>
-      drug.genericName.toLowerCase() === key ||
-      drug.brandNames.some((brand) => brand.toLowerCase() === key) ||
-      drug.activeIngredients.some((ingredient) => ingredient.toLowerCase() === key),
+  // 1) 精确匹配商品名 / 通用名 / 活性成分
+  const exact = drugs.find((drug) => drugNames(drug).includes(key));
+  if (exact) return exact;
+  // 2) 包含匹配（双方名称至少 3 字，避免「片」「胶囊」等误配）
+  if (key.length < 3) return undefined;
+  const contained = drugs.filter((drug) =>
+    drugNames(drug).some(
+      (name) =>
+        name.length >= 3 && (key.includes(name) || name.includes(key)),
+    ),
+  );
+  return contained.length === 1 ? contained[0] : undefined;
+}
+
+/** 按商品名 / 通用名 / 活性成分查药品规则库（P0-02：兼容规格、包装与括号）。 */
+export function resolveDrugEntry(name: string): DrugEntry | undefined {
+  if (!name.trim()) return undefined;
+  const parsed = parseDrugName(name);
+  for (const candidate of parsed.candidates) {
+    const entry = matchDrugEntryByKey(candidate);
+    if (entry) return entry;
+  }
+  return undefined;
+}
+
+/** P0-02：候选药是否已在本地规则白名单可靠匹配（未匹配不得显示为「已通过安全检查」）。 */
+export function isCandidateDrugRuleMatched(
+  candidate: CandidateMedication,
+): boolean {
+  return Boolean(
+    resolveDrugEntry(candidate.brandName) ||
+      (candidate.genericName && resolveDrugEntry(candidate.genericName)),
   );
 }
 
@@ -114,9 +205,14 @@ export function checkMedicationSafety(
 
   for (const med of activeMeds) {
     if (!med.isActive) continue;
+    // P0-02：在用药成分缺失时也按规则库回填（兼容带规格/括号的记录药名）
+    const medIngredients = med.activeIngredients?.length
+      ? med.activeIngredients
+      : (resolveDrugEntry(med.brandName) ?? resolveDrugEntry(med.genericName))
+          ?.activeIngredients ?? [];
 
     for (const ingredient of ingredients) {
-      if (med.activeIngredients.includes(ingredient)) {
+      if (medIngredients.includes(ingredient)) {
         alerts.push({
           type: 'duplicate_ingredient',
           severity: 'critical',
@@ -129,7 +225,7 @@ export function checkMedicationSafety(
     }
 
     for (const a of ingredients) {
-      for (const b of med.activeIngredients) {
+      for (const b of medIngredients) {
         if (a === b) continue;
         const pair = findDdi(a, b);
         if (pair) {

@@ -14,7 +14,7 @@ import type { MemberPouch } from './types';
 type View =
   | { name: 'shelf' }
   | { name: 'detail'; memberId: string }
-  | { name: 'capture'; docType?: CaptureDocType }
+  | { name: 'capture'; docType?: CaptureDocType; memberId?: string }
   | { name: 'hospital'; memberId?: string };
 
 const DEMO_ORDER = ['m_dad', 'm_mom', 'm_baby', 'm_me'];
@@ -110,7 +110,7 @@ export default function App() {
     members.find((member) => member.id === focusMemberId) ?? null;
 
   return (
-    <div className="lg:flex lg:min-h-dvh lg:items-start lg:justify-center lg:gap-8 lg:bg-slate-100/80 lg:px-6 lg:py-6">
+    <div className="lg:flex lg:min-h-dvh lg:items-start lg:justify-center lg:gap-4 lg:bg-slate-100/80 lg:px-4 lg:py-6">
       <div className="relative mx-auto min-h-dvh w-full max-w-[430px] md:shadow-[0_0_40px_rgba(15,23,42,0.10)] md:ring-1 md:ring-slate-200/60 lg:h-[calc(100dvh-3rem)] lg:min-h-0 lg:overflow-hidden lg:rounded-[28px] lg:bg-white lg:shadow-[0_16px_60px_rgba(15,23,42,0.16)] lg:ring-slate-300/70">
       <div className="lg:h-full lg:overflow-y-auto">
       {view.name === 'shelf' && (
@@ -122,7 +122,15 @@ export default function App() {
             setView({ name: 'detail', memberId });
           }}
           onMembersChanged={loadMembers}
-          onOpenCapture={(docType) => setView({ name: 'capture', docType })}
+          onOpenCapture={(docType, memberId) => {
+            const targetId = memberId ?? focusMemberId;
+            setFocusMemberId(targetId);
+            setView({ name: 'capture', docType, memberId: targetId });
+          }}
+          onOpenReconcile={(memberId) => {
+            setFocusMemberId(memberId);
+            setView({ name: 'hospital', memberId });
+          }}
           onMemberChange={setFocusMemberId}
         />
       )}
@@ -132,11 +140,15 @@ export default function App() {
           <PouchDetail
             member={activeMember}
             onBack={() => setView({ name: 'shelf' })}
-            onOpenIce={() => {
-              setFocusMemberId(activeMember.id);
-              setView({ name: 'hospital', memberId: activeMember.id });
+            onOpenCapture={(docType, memberId) => {
+              const targetId = memberId ?? activeMember.id;
+              setFocusMemberId(targetId);
+              setView({
+                name: 'capture',
+                docType,
+                memberId: targetId,
+              });
             }}
-            onOpenCapture={(docType) => setView({ name: 'capture', docType })}
           />
         ) : (
           <PlaceholderView
@@ -150,6 +162,7 @@ export default function App() {
         <CaptureFlow
           members={members}
           initialDocType={view.docType}
+          initialMemberId={view.memberId}
           onBack={() => setView({ name: 'shelf' })}
           onSaved={(memberId) => {
             setFocusMemberId(memberId);

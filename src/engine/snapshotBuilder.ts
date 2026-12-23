@@ -163,7 +163,7 @@ export function buildDeterministicSnapshot(
         rawName: evaluated.rawName,
         canonicalId: evaluated.canonicalId,
         standardName: evaluated.standardName,
-        value: item.value,
+        value: evaluated.value ?? item.value,
         unit: evaluated.unit,
         refRangeText: evaluated.refRangeText,
         status: evaluated.status,
@@ -551,7 +551,7 @@ export function buildFollowUpSummary(
       peak != null ? `近 7 天峰值体温 ${peak}℃` : '近 7 天无体温记录',
       ...antipyreticStatus.map(
         (status) =>
-          `${status.medClass === 'ibuprofen' ? '布洛芬' : '对乙酰氨基酚'} 24h 已用 ${status.dosesLast24h}/${status.maxDosesPer24h} 次${status.canTakeNow ? '·可用' : '·锁定'}`,
+          `${status.medClass === 'ibuprofen' ? '布洛芬' : '对乙酰氨基酚'} 24h 已用 ${status.dosesLast24h}/${status.maxDosesPer24h} 次${status.canTakeNow ? '·未触发间隔/次数锁（不代表适合服用）' : '·间隔/次数锁冷却中'}`,
       ),
     ];
     if (nextVaccine) {
@@ -565,12 +565,20 @@ export function buildFollowUpSummary(
         ? `近 7 天皮肤相关症状：${skinNames.join('、')} · 下方身体图标注患处`
         : '暂无皮肤症状日记 · 下方身体图标注患处与皮疹表现';
   } else {
+    const labInterpretation = judgeLabInterpretation(
+      labs,
+      snapshot.labEvaluations,
+    );
     sceneHeadline =
       trendAlerts.length > 0
         ? trendAlerts[0].summary
         : abnormalLabs.length > 0
           ? `近期 ${abnormalLabs.length} 项指标异常 · 趋势平稳`
-          : '慢病核心指标平稳 · 暂无异常趋势';
+          : labInterpretation === 'no_records'
+            ? '暂无检验记录'
+            : labInterpretation === 'no_reference'
+              ? LAB_INTERPRETATION_TEXT.no_reference
+              : '慢病核心指标平稳 · 暂无异常趋势';
   }
 
   return {

@@ -459,11 +459,61 @@ async function main() {
       check('断网刷新仍可从预缓存渲染档案架（附加）', false, 'SW controller 未就绪');
     }
 
+    // ---------- P1-01 首页爸爸卡片「复诊前最后一问」直达入口 ----------
+    const firstDadCard = page.locator('[data-pouch-card]').filter({ hasText: '爸爸' }).first();
+    const dadReconEntry = firstDadCard.locator('[data-recon-entry]');
+    await dadReconEntry.waitFor({ state: 'visible', timeout: 5000 });
+    const dadReconText = (await dadReconEntry.innerText()).replace(/\s+/g, ' ');
+    check(
+      'P1-01 首页爸爸卡片展示待核对高亮条与「立即核对 →」',
+      dadReconText.includes('1 笔用药待复诊前核对') &&
+        dadReconText.includes('在服 络活喜 × 医保购药 压氏达') &&
+        dadReconText.includes('立即核对 →'),
+      dadReconText.slice(0, 80),
+    );
+    check(
+      'P1-01 待核对入口条位于档案卡片内部且首页无横向溢出',
+      (await firstDadCard.locator('[data-recon-entry]').count()) === 1,
+    );
+    await dadReconEntry.locator('[data-recon-jump]').click();
+    await page
+      .getByText('复诊病情摘要', { exact: true })
+      .first()
+      .waitFor({ state: 'visible', timeout: 15000 });
+    const jumpedReconCard = page.locator('[data-recon-card]').first();
+    await jumpedReconCard.waitFor({ state: 'visible', timeout: 5000 });
+    const jumpedText = await jumpedReconCard.innerText();
+    check(
+      'P1-01 点击「立即核对 →」直达去医院爸爸对账页',
+      jumpedText.includes('络活喜') && jumpedText.includes('压氏达'),
+      jumpedText.replace(/\s+/g, ' ').slice(0, 70),
+    );
+    await page.locator('nav[aria-label="主导航"] button').nth(0).click();
+    await waitForShelf(page);
+
     // ---------- 3. PouchDetail (390x844) ----------
     await page.locator('[data-pouch-card]').first().click();
     await page.getByText('看病时间轴', { exact: true }).waitFor({ state: 'visible' });
     const detailHasHeader = await page.getByText('ICE 急救卡', { exact: true }).first().isVisible();
     check('PouchDetail 渲染成员头与 ICE 入口', detailHasHeader);
+    // P1-06：成员详情点「ICE 急救卡」一步直达 + 一键关闭返回原详情页
+    await page.locator('[data-open-ice]').click();
+    await page.locator('[data-ice-overlay]').waitFor({ state: 'visible', timeout: 5000 });
+    const pouchIceText = await page.locator('[data-ice-overlay]').innerText();
+    check(
+      'P1-06 成员详情点「ICE 急救卡」一步直达当前成员急救卡',
+      pouchIceText.includes('ICE 急救卡') &&
+        pouchIceText.includes('爸爸') &&
+        pouchIceText.includes('过敏史') &&
+        pouchIceText.includes('络活喜'),
+      pouchIceText.replace(/\s+/g, ' ').slice(0, 70),
+    );
+    await page.locator('[data-ice-overlay] button[aria-label="关闭急救卡"]').click();
+    await page.locator('[data-ice-overlay]').waitFor({ state: 'detached' });
+    check(
+      'P1-06 关闭急救卡后一键返回原成员详情页',
+      await page.getByText('看病时间轴', { exact: true }).isVisible(),
+    );
     await assertNoOverflow(page, 'PouchDetail 390');
     await page.screenshot({ path: path.join(ARTIFACTS, '02_pouch_detail_390.png') });
 
@@ -911,6 +961,20 @@ async function main() {
       '去医院页已净化（无备份/BYOK 卡片）',
       !summaryText.includes('加密备份与迁移') && !summaryText.includes('个人 API Key'),
     );
+    const briefText = (await page.locator('[data-ten-second-brief]').innerText()).replace(/\s+/g, ' ');
+    check(
+      'P1-02 复诊摘要顶部含「本次复诊 10 秒速览」4 行（优先核对/近期变化/家属本次诉求/关键画像）',
+      briefText.includes('本次复诊 10 秒速览') &&
+        briefText.includes('优先核对') &&
+        briefText.includes('待核对') &&
+        briefText.includes('近期变化') &&
+        briefText.includes('家属本次诉求') &&
+        briefText.includes('关键画像') &&
+        briefText.includes('络活喜') &&
+        briefText.includes('压氏达') &&
+        !briefText.includes('平稳'),
+      briefText.slice(0, 120),
+    );
     const sparkline = page.locator('[data-trend-sparkline]').first();
     await sparkline.waitFor({ state: 'visible', timeout: 5000 });
     const sparklineInfo = await sparkline.evaluate((el) => ({
@@ -1151,6 +1215,16 @@ async function main() {
       (await page.locator('[data-summary-card] [data-derm-body-map]').count()) === 0 &&
         !babySummaryCardText.includes('近两周晨起头晕，血压波动'),
     );
+    const babyBriefText = (await page.locator('[data-ten-second-brief]').innerText()).replace(/\s+/g, ' ');
+    check(
+      'P1-02 宝宝 10 秒速览无化验记录严格显示「暂无检验记录」且不写平稳',
+      babyBriefText.includes('本次复诊 10 秒速览') &&
+        babyBriefText.includes('暂无检验记录') &&
+        babyBriefText.includes('暂无待核对用药差异') &&
+        babyBriefText.includes('待补充') &&
+        !babyBriefText.includes('平稳'),
+      babyBriefText.slice(0, 100),
+    );
     const pediatricBannerBg = await page
       .locator('[data-summary-banner]')
       .evaluate((el) => getComputedStyle(el).backgroundColor);
@@ -1189,6 +1263,14 @@ async function main() {
         engineText.includes('RAG') &&
         engineText.includes('确定性规则前置') &&
         !engineText.includes('0 大模型幻觉'),
+    );
+    check(
+      'P1-03 透视台通俗中文主标 + 保留英文副标与顶部说明',
+      engineText.includes('家医袋如何得出这个结论') &&
+        engineText.includes('当前档案分析') &&
+        engineText.includes('用药安全检查') &&
+        engineText.includes('本地医学证据库'),
+      engineText.replace(/\s+/g, ' ').slice(0, 100),
     );
     await page.screenshot({ path: path.join(ARTIFACTS, '06_shelf_1280.png') });
 

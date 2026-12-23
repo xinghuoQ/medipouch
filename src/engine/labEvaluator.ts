@@ -29,6 +29,131 @@ export interface EvaluatedLabItem {
   refRangeText: string | null;
   status: LabStatus;
   isBmi: boolean;
+  /** P0-01：单位不匹配且无法安全换算时的明确提示（不自动判读）。 */
+  unitNote?: string;
+}
+
+export interface NormalizedLabMeasurement {
+  value: number;
+  unit: string;
+  factor: number;
+  converted: boolean;
+  uncertain: boolean;
+}
+
+export const UNIT_UNCERTAIN_TEXT = '单位待确认，暂不自动判读';
+
+/** 检验单位归一化：忽略大小写/空白、全角符号、μ/µ 与 × 写法差异。 */
+export function normalizeUnit(raw: string): string {
+  return raw
+    .replace(/[μµ]/g, 'u')
+    .replace(/[（(]/g, '')
+    .replace(/[）)]/g, '')
+    .replace(/／/g, '/')
+    .replace(/[×xX*]/g, 'x')
+    .replace(/\s+/g, '')
+    .toLowerCase();
+}
+
+/** 单位换算表：仅在「已知指标 + 明确换算关系」时换算，其余一律单元待确认。 */
+function unitFactor(
+  canonicalId: string,
+  fromUnit: string,
+  toUnit: string,
+): number | null {
+  if (fromUnit === toUnit) return 1;
+  // 血红蛋白 / 白蛋白等 g/L ↔ g/dL（×10 / ÷10）
+  if (toUnit === 'g/l' && fromUnit === 'g/dl') return 10;
+  if (toUnit === 'g/dl' && fromUnit === 'g/l') return 0.1;
+  // 血糖 mg/dL → mmol/L（÷18）
+  if (toUnit === 'mmol/l' && fromUnit === 'mg/dl') {
+    const factors: Record<string, number> = {
+      GLU: 1 / 18,
+      TC: 1 / 38.67,
+      HDL_C: 1 / 38.67,
+      LDL_C: 1 / 38.67,
+      TG: 1 / 88.57,
+      CA: 1 / 4,
+    };
+    return factors[canonicalId] ?? null;
+  }
+  // 肌酐 / 尿酸 / 胆红素 mg/dL → μmol/L
+  if (toUnit === 'umol/l' && fromUnit === 'mg/dl') {
+    const factors: Record<string, number> = {
+      CREA: 88.4,
+      UA: 59.48,
+      TBIL: 17.1,
+      DBIL: 17.1,
+    };
+    return factors[canonicalId] ?? null;
+  }
+  // 等价单位（数值相同，仅写法不同）
+  const equivalents: Array<[string, string]> = [
+    ['ng/ml', 'ug/l'],
+    ['pg/ml', 'ng/l'],
+    ['miu/l', 'uiu/ml'],
+    ['miu/l', 'mu/l'],
+  ];
+  if (
+    equivalents.some(
+      ([a, b]) =>
+        (toUnit === a && fromUnit === b) || (toUnit === b && fromUnit === a),
+    )
+  ) {
+    return 1;
+  }
+  return null;
+}
+
+function roundValue(value: number): number {
+  return Math.round(value * 10000) / 10000;
+}
+
+/**
+ * P0-01：判读/趋势前的单位一致性归一。
+ * - 未填单位视为与参考单位一致；
+ * - 明确可换算 → 换算到参考单位并返回 factor（供显式 refLow/refHigh 同步换算）；
+ * - 不匹配且无法安全换算 → uncertain=true，调用方不得按数值直接判读或连线。
+ */
+export function normalizeLabMeasurement(
+  item: Pick<LabItemInput, 'unit' | 'value'>,
+  ref?: Pick<LabRefItem, 'canonicalId' | 'unit'>,
+): NormalizedLabMeasurement {
+  const rawUnit = item.unit?.trim() ?? '';
+  const refUnit = ref?.unit ?? rawUnit;
+  const value = item.value ?? 0;
+  if (!rawUnit || !refUnit) {
+    return {
+      value,
+      unit: refUnit || rawUnit,
+      factor: 1,
+      converted: false,
+      uncertain: false,
+    };
+  }
+  const from = normalizeUnit(rawUnit);
+  const to = normalizeUnit(refUnit);
+  if (from === to) {
+    return { value, unit: refUnit, factor: 1, converted: false, uncertain: false };
+  }
+  const canonicalId = ref?.canonicalId ?? '';
+  const factor = unitFactor(canonicalId, from, to);
+  if (factor == null) {
+    return {
+      value,
+      unit: rawUnit,
+      factor: 1,
+      converted: false,
+      uncertain: true,
+    };
+  }
+  return {
+    value: roundValue(value * factor),
+    unit: refUnit,
+    factor,
+    converted: true,
+    uncertain: false,
+  };
 }
 
 const labItems = (labDb as { items: LabRefItem[] }).items;
@@ -71,6 +196,7 @@ export function pickRange(
 /**
  * 确定性检验评估（单一事实来源，UI 与 LLM 快照共用）。
  * 未匹配指标 / 缺失数值 / 无参考区间 → unknown（不渲染判定徽章）；
+ * 单位不匹配且无法安全换算 → unknown + unitNote「单位待确认，暂不自动判读」；
  * BMI 仅返回数值（status 恒为 unknown，isBmi = true）。
  */
 export function evaluateLabItem(
@@ -108,9 +234,31 @@ export function evaluateLabItem(
     };
   }
 
+  const normalized = normalizeLabMeasurement(
+    { unit: item.unit, value: item.value },
+    ref,
+  );
+
+  if (normalized.uncertain) {
+    return {
+      rawName: item.rawName,
+      canonicalId: ref.canonicalId,
+      standardName: baseName,
+      value: item.value,
+      unit: unit || ref.unit,
+      refRangeText: null,
+      status: 'unknown',
+      isBmi: false,
+      unitNote: UNIT_UNCERTAIN_TEXT,
+    };
+  }
+
   const range = pickRange(ref, gender, age);
-  const low = item.refLow ?? range?.low;
-  const high = item.refHigh ?? range?.high;
+  const factor = normalized.factor;
+  const low =
+    item.refLow != null ? roundValue(item.refLow * factor) : range?.low;
+  const high =
+    item.refHigh != null ? roundValue(item.refHigh * factor) : range?.high;
   const refRangeText =
     low != null && high != null
       ? `${low} – ${high}`
@@ -125,8 +273,8 @@ export function evaluateLabItem(
       rawName: item.rawName,
       canonicalId: ref.canonicalId,
       standardName: baseName,
-      value: item.value,
-      unit,
+      value: normalized.value,
+      unit: normalized.unit,
       refRangeText,
       status: 'unknown',
       isBmi: true,
@@ -136,13 +284,13 @@ export function evaluateLabItem(
   let status: LabStatus = 'unknown';
   if (low == null && high == null) {
     status = 'unknown';
-  } else if (ref.redFlagLow != null && item.value <= ref.redFlagLow) {
+  } else if (ref.redFlagLow != null && normalized.value <= ref.redFlagLow) {
     status = 'red_flag';
-  } else if (ref.redFlagHigh != null && item.value >= ref.redFlagHigh) {
+  } else if (ref.redFlagHigh != null && normalized.value >= ref.redFlagHigh) {
     status = 'red_flag';
-  } else if (low != null && item.value < low) {
+  } else if (low != null && normalized.value < low) {
     status = 'low';
-  } else if (high != null && item.value > high) {
+  } else if (high != null && normalized.value > high) {
     status = 'high';
   } else {
     status = 'normal';
@@ -152,8 +300,8 @@ export function evaluateLabItem(
     rawName: item.rawName,
     canonicalId: ref.canonicalId,
     standardName: baseName,
-    value: item.value,
-    unit,
+    value: normalized.value,
+    unit: normalized.unit,
     refRangeText,
     status,
     isBmi: false,

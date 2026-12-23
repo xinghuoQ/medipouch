@@ -118,11 +118,38 @@ const PRESCRIPTION_PATTERNS: RegExp[] = [
   /开.{0,12}处方/,
   /(帮我|给我|替我|能不能).{0,8}开.{0,10}药/,
   /开(个|一种|点|些).{0,10}药/,
-  /(加量|减量|停药|换药|剂量加倍|自行调整剂量|自行加药)/,
+  /(加量|减量|停药|换药|剂量加倍|自行调整剂量|自行加药|自行减药|自行停药)/,
+  // P0-03：口语化自行调药 / 停药 / 减半 / 加量 / 换药表达
+  /(自己|自行).{0,10}(?:停|换|加|减|改|调).{0,4}(?:药|片|粒|量|剂量)/,
+  /(?:把|将).{0,16}(?:加到|加至|增加到|增加至|减到|减至|减少到|改成|改为|换成|换为|改吃|换吃).{0,8}(?:片|粒|次|颗|袋|毫升|ml|单位)/,
+  /(?:从|由).{0,10}(?:一片|半片|一粒|半粒|两片|两粒|一次|\d+(?:\.\d+)?(?:片|粒)).{0,8}(?:改|换|加|减|变|调)(?:成|为|到|至)?.{0,8}(?:片|粒|次|颗|袋)?/,
+  /(?:改成|改为|换成|换为|改吃|换吃).{0,8}(?:一片|半片|两片|一粒|半粒|两粒|\d+(?:\.\d+)?(?:片|粒)|片|粒)/,
+  /(?:换|改)(?:一种|个|成|为|吃).{0,10}(?:药|片|粒)/,
+  /(?:不吃了|不想吃|不吃行吗|不吃了行吗|不想吃了|停掉|停了|断药)/,
+  /(?:少吃|多吃|减少|增加).{0,6}(?:一半|半片|半粒|片|粒|次|量|剂量)/,
+  /(减半|加半|减掉一半|加一倍|加倍|吃半片|吃两片|加一片|减一片|加一粒|减一粒)/,
 ];
 
 export function isPrescriptionRequest(query: string): boolean {
   return PRESCRIPTION_PATTERNS.some((pattern) => pattern.test(query));
+}
+
+/**
+ * P0-03：抽取提问中的疾病名词（以「病 / 综合征」结尾），用于检索命中证据的语义一致性校验，
+ * 防止罕见病/特定疾病问题仅因共享通用词（如「替代治疗」）误命中其他疾病指南。
+ */
+export function extractDiseaseTerms(query: string): string[] {
+  const segments = query.split(
+    /[的了吗呢吧啊，,。？?！!、；;：:\s]|和|与|及|或|是|有|患|得|怎么|如何|什么|可以|能否|能不能|为什么|治疗|复查|用药|吃|用/,
+  );
+  const terms = new Set<string>();
+  for (const segment of segments) {
+    for (const match of segment.matchAll(/[\u4e00-\u9fa5]{1,6}(?:病|综合征)/g)) {
+      const term = match[0];
+      if (term.length >= 2) terms.add(term);
+    }
+  }
+  return [...terms];
 }
 
 function round2(value: number): number {
@@ -213,6 +240,7 @@ function recallGuidelines(
   age: number,
   drugEntitiesInRaw: string[],
   hasAscvd: boolean,
+  diseaseTerms: string[],
 ): RagTraceHit[] {
   const pool = guidelinePool.filter((s) =>
     isGuidelineEligibleForMember(s, age, hasAscvd),
@@ -221,6 +249,14 @@ function recallGuidelines(
 
   for (const snippet of pool) {
     const haystack = `${snippet.title} ${snippet.keywords.join(' ')} ${snippet.content}`.toLowerCase();
+    // P0-03：提问含明确疾病名词时，命中证据必须包含其中至少一个疾病名词，
+    // 避免「庞贝病的酶替代治疗」仅凭通用词误命中甲减指南。
+    if (
+      diseaseTerms.length > 0 &&
+      !diseaseTerms.some((term) => haystack.includes(term.toLowerCase()))
+    ) {
+      continue;
+    }
     const matchedTerms = terms.filter((t) => haystack.includes(t));
     const keywordHits = snippet.keywords.filter(
       (k) => k.trim().length >= 2 && effectiveLower.includes(k.trim().toLowerCase()),
@@ -517,6 +553,7 @@ export function runTransparentRagPipeline(
     snapshot.member.chronicConditions,
     snapshot.member.surgeries,
   );
+  const diseaseTerms = extractDiseaseTerms(query);
   const allHits = [
     ...recallGuidelines(
       effectiveLower,
@@ -525,6 +562,7 @@ export function runTransparentRagPipeline(
       snapshot.member.age,
       drugEntitiesInRaw,
       hasAscvd,
+      diseaseTerms,
     ),
     ...recallDrugLeaflets(
       effectiveLower,

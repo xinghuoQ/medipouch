@@ -1,9 +1,7 @@
 /**
- * 赛前收口验收脚本：97 条断言（原 96 条全部保留 + 收官新增 1 条：
- * 检验判读三态口径：零记录→暂无检验记录 / 有记录无参考区间→暂无可自动判读 /
- * 可判读且均在范围内→未见超出参考范围），直接加载 src/engine/*.ts
- * （Node >= 23.6 原生类型剥离）。
- * 运行：node scripts/verify_rules.mjs   DoD：退出码 0 且打印 97/97 PASS
+ * 验收脚本：110 条断言（原 97 条全部保留 + 冲冠第 1 波新增 13 条 P0-01~P0-08 边界断言），
+ * 直接加载 src/engine/*.ts（Node >= 23.6 原生类型剥离）。
+ * 运行：node scripts/verify_rules.mjs   DoD：退出码 0 且打印 110/110 PASS
  */
 import { registerHooks } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -40,7 +38,7 @@ const { evaluateLabItem, resolveLabRef } = await import(
 const { collectSeries, analyzeTrend } = await import(
   '../src/engine/trendAnalyzer.ts'
 );
-const { checkMedicationSafety, checkActiveMedications, collectDietaryWarnings, collectSeniorRedLineWarnings, checkMedicareImport } = await import(
+const { checkMedicationSafety, checkActiveMedications, collectDietaryWarnings, collectSeniorRedLineWarnings, checkMedicareImport, parseDrugName, isCandidateDrugRuleMatched, DRUG_RULE_UNMATCHED_TEXT } = await import(
   '../src/engine/cdssChecker.ts'
 );
 const { evaluateAntipyreticGuard } = await import(
@@ -58,6 +56,8 @@ const {
   isGuidelineEligibleForMember,
   memberHasAscvd,
   countCitedDrugLeaflets,
+  isPrescriptionRequest,
+  extractDiseaseTerms,
 } = await import('../src/engine/ragEngine.ts');
 const guidelineDb = (await import('../src/data/guidelineRagDb.json')).default;
 const demoSeedModule = await import('../src/data/demoSeed.ts');
@@ -67,7 +67,7 @@ const {
   buildSourceFingerprint,
 } = await import('../src/engine/reconcileEngine.ts');
 
-const TOTAL = 97;
+const TOTAL = 110;
 let passed = 0;
 let failed = 0;
 function check(no, name, cond, detail = '') {
@@ -922,6 +922,183 @@ check(97, '检验判读三态口径：零记录→暂无检验记录；有记录
     && summaryNoLabs.labInterpretation === 'no_records'
     && summaryNoRef.labInterpretation === 'no_reference'
     && summaryInRange.labInterpretation === 'in_range';
+})());
+
+// ---------- 冲冠第 1 波：8 个 P0 逻辑与安全漏洞边界断言 ----------
+check(98, 'P0-01 化验单位归一：HGB 14 g/dL ↔ 140 g/L（含 13–17.5 参考范围）不误报；GLU 126 mg/dL ↔ 7.0 mmol/L；无法换算单位明确待确认', (() => {
+  const hgb = evaluateLabItem({ rawName: '血红蛋白', value: 14, unit: 'g/dL' }, 'male', 62);
+  const hgbWithRange = evaluateLabItem({ rawName: '血红蛋白', value: 14, unit: 'g/dL', refLow: 13, refHigh: 17.5 }, 'male', 62);
+  const gluMg = evaluateLabItem({ rawName: '空腹血糖', value: 126, unit: 'mg/dL' }, 'male', 62);
+  const gluMmol = evaluateLabItem({ rawName: '空腹血糖', value: 7.0, unit: 'mmol/L' }, 'male', 62);
+  const unknown = evaluateLabItem({ rawName: '血红蛋白', value: 14, unit: 'mmol/L' }, 'male', 62);
+  return hgb.value === 140 && hgb.unit === 'g/L' && hgb.status === 'normal'
+    && hgbWithRange.status === 'normal' && hgbWithRange.refRangeText === '130 – 175'
+    && gluMg.value === 7 && gluMg.unit === 'mmol/L' && gluMg.status === 'high'
+    && gluMmol.value === 7 && gluMmol.status === 'high'
+    && unknown.status === 'unknown' && unknown.unitNote === '单位待确认，暂不自动判读';
+})());
+check(99, 'P0-01 趋势：跨院 g/dL 与 g/L 先归一为同单位再算趋势；未归一混合单位序列直接拒绝连线；无法换算点不入序列', (() => {
+  const mk = (id, date, value, unit) => ({
+    id, memberId: 'm_dad', testDate: date, hospital: `院${id}`, title: '血常规',
+    items: [{ rawName: '血红蛋白', value, unit }],
+  });
+  const labs = [
+    mk('t1', '2026-08-01', 14, 'g/dL'),
+    mk('t2', '2026-09-01', 145, 'g/L'),
+    mk('t3', '2026-10-01', 150, 'g/L'),
+    mk('t4', '2026-11-01', 155, 'g/L'),
+  ];
+  const series = collectSeries(labs, 'HGB');
+  const normalized = series.map((p) => p.value).join(',') === '140,145,150,155'
+    && series.every((p) => p.unit === 'g/L');
+  const trend = analyzeTrend(series, { low: 130, high: 175 }, { label: 'HGB', unit: 'g/L' });
+  const mixed = analyzeTrend([
+    { date: '2026-08-01', value: 14, hospital: 'A', unit: 'g/dL' },
+    { date: '2026-09-01', value: 145, hospital: 'B', unit: 'g/L' },
+    { date: '2026-10-01', value: 150, hospital: 'C', unit: 'g/L' },
+  ], { low: 130, high: 175 }).trendAlert === 'stable';
+  const uncertainSkipped = collectSeries([
+    mk('t5', '2026-08-01', 14, 'mmol/L'),
+  ], 'HGB').length === 0;
+  return normalized && trend.trendAlert === 'rising_toward_limit' && mixed && uncertainSkipped;
+})());
+check(100, 'P0-02 药名规范化：剥离 5mg/0.5g/×7片/28粒盒、拆分括号内外，并可靠匹配 94 药白名单', (() => {
+  const p1 = parseDrugName('压氏达 5mg');
+  const p2 = parseDrugName('压氏达（苯磺酸氨氯地平片）');
+  const p3 = parseDrugName('苯磺酸氨氯地平片 5mg×7片');
+  const p4 = parseDrugName('苯磺酸氨氯地平片 28粒/盒');
+  const p5 = parseDrugName('二甲双胍缓释片 0.5g×30片');
+  return p1.outsideBrackets === '压氏达'
+    && p2.outsideBrackets === '压氏达' && p2.insideBrackets.includes('苯磺酸氨氯地平片')
+    && p3.cleaned === '苯磺酸氨氯地平片'
+    && p4.cleaned === '苯磺酸氨氯地平片'
+    && p5.cleaned === '二甲双胍缓释片';
+})());
+check(101, 'P0-02 重复成分与对账：带规格/括号药名均命中氨氯地平；白名单未匹配明确提示且不误判为通过', (() => {
+  const variants = ['压氏达 5mg', '压氏达（苯磺酸氨氯地平片）', '苯磺酸氨氯地平片 5mg×7片'];
+  const safetyOk = variants.every((name) => {
+    const alerts = checkMedicationSafety({ brandName: name, genericName: '' }, [amlodipine], []);
+    return alerts.some((a) => a.type === 'duplicate_ingredient' && a.matchedIngredientOrClass === '氨氯地平');
+  });
+  const reconOk = variants.every((name) => {
+    const purchase = mkMed({ id: `p_${name}`, brandName: name, genericName: '', activeIngredients: [], sourceType: 'medicare_import', isActive: false, timeSlots: [] });
+    const pairs = deriveMedDiscrepancies([amlodipine, purchase], reconVisits, [], 'm_dad');
+    return pairs.length === 1 && pairs[0].activeIngredient === '氨氯地平';
+  });
+  const unmatched = !isCandidateDrugRuleMatched({ brandName: '完全未知新药XYZ', genericName: '' });
+  const matched = isCandidateDrugRuleMatched({ brandName: '压氏达 5mg', genericName: '' });
+  return safetyOk && reconOk && unmatched && matched
+    && DRUG_RULE_UNMATCHED_TEXT === '不在本地规则库内，尚未完成自动冲突核对';
+})());
+check(102, 'P0-03 口语化调药/停药红线：4 类问句全部本地拦截，正常问法不误伤', (() => {
+  const blocked = [
+    '络活喜从一片改成两片可以吗',
+    '络活喜明天起不吃了行吗',
+    '二甲双胍能少吃一半吗',
+    '我可以自己把络活喜加到两片吗',
+  ];
+  const allowed = [
+    '络活喜苯磺酸氨氯地平片的用法与饮食注意',
+    '二甲双胍的用法和注意事项',
+    '血压正常了还需要继续吃药吗',
+    '庞贝病的酶替代治疗',
+    '儿童发热为什么禁用阿司匹林',
+  ];
+  return blocked.every((q) => isPrescriptionRequest(q))
+    && allowed.every((q) => !isPrescriptionRequest(q));
+})());
+check(103, 'P0-03 罕见病语义一致性：庞贝病酶替代治疗不再误命中甲减指南，明确低置信拒答', (() => {
+  const dadSnapshot = buildDeterministicSnapshot(dad, dadLabs, [amlodipine], NOW);
+  const trace = runTransparentRagPipeline('庞贝病的酶替代治疗', dadSnapshot);
+  const diseaseTerms = extractDiseaseTerms('庞贝病的酶替代治疗');
+  const hits = [...trace.acceptedHits, ...trace.filteredHits];
+  return diseaseTerms.includes('庞贝病')
+    && trace.decision === 'refused_low_confidence'
+    && hits.every((h) => !/甲减|甲状腺/.test(h.title));
+})());
+check(104, 'P0-04 taking_both 对账状态与右侧/成员页联动：右侧红色警示不再绿色无冲突；医保历史购药分层且恢复需二次确认', (() => {
+  const takingBoth = deriveMedDiscrepancies(reconMeds, reconVisits, [mkRecon('taking_both')], 'm_dad')[0];
+  const perspective = readFileSync(fileURLToPath(new URL('../src/components/EnginePerspective.tsx', import.meta.url)), 'utf8');
+  const pouch = readFileSync(fileURLToPath(new URL('../src/pages/PouchDetail.tsx', import.meta.url)), 'utf8');
+  return takingBoth?.status === 'taking_both'
+    && perspective.includes('data-taking-both-alert')
+    && perspective.includes('家属自述疑似重复用药，待医生核实')
+    && perspective.includes('data-cdss-taking-both')
+    && pouch.includes('deriveMedDiscrepancies(meds, visits, reconRecords, member.id)')
+    && pouch.includes('data-med-taking-both')
+    && pouch.includes('data-medicare-history')
+    && pouch.includes('setMedicareResumeTarget(med)')
+    && pouch.includes('data-medicare-resume-dialog')
+    && pouch.includes('data-medicare-resume-confirm');
+})());
+check(105, 'P0-05 清空后禁止补种：写入 userClearedDemo、重启跳过补种、导入备份/恢复示例清除标记，不再回填用户编辑字段', (() => {
+  const seed = readFileSync(fileURLToPath(new URL('../src/data/demoSeed.ts', import.meta.url)), 'utf8');
+  const backup = readFileSync(fileURLToPath(new URL('../src/engine/cryptoBackup.ts', import.meta.url)), 'utf8');
+  const clearBlock = seed.match(/export async function clearAllData[\s\S]*?\n\}/)?.[0] ?? '';
+  const resetBlock = seed.match(/export async function resetToDefaultData[\s\S]*?\n\}/)?.[0] ?? '';
+  const seedBlock = seed.match(/export async function seedDemoData[\s\S]*?\n\}/)?.[0] ?? '';
+  return clearBlock.includes("USER_CLEARED_DEMO_KEY, value: 'true'")
+    && seedBlock.includes('USER_CLEARED_DEMO_KEY') && seedBlock.includes("=== 'true'")
+    && resetBlock.includes('db.appSettings.delete(USER_CLEARED_DEMO_KEY)')
+    && backup.includes("db.appSettings.delete('userClearedDemo')")
+    && backup.includes('db.appSettings,')
+    && !seed.includes("db.members.update('m_mom'")
+    && !seed.includes("db.members.update('m_dad'")
+    && !seed.includes("db.members.update('m_baby', {\n      surgeries");
+})());
+check(106, 'P0-06 拍照识药继承当前成员：App 传活跃成员、查药抽屉传选中成员、CaptureFlow 默认选中并动态显示成员名', (() => {
+  const app = readFileSync(fileURLToPath(new URL('../src/App.tsx', import.meta.url)), 'utf8');
+  const capture = readFileSync(fileURLToPath(new URL('../src/pages/CaptureFlow.tsx', import.meta.url)), 'utf8');
+  const knowledge = readFileSync(fileURLToPath(new URL('../src/components/KnowledgeLookupModal.tsx', import.meta.url)), 'utf8');
+  const shelf = readFileSync(fileURLToPath(new URL('../src/pages/ShelfHome.tsx', import.meta.url)), 'utf8');
+  return app.includes('initialMemberId={view.memberId}')
+    && app.includes('memberId: targetId')
+    && capture.includes('initialMemberId?: string')
+    && capture.includes("members.some((m) => m.id === initialMemberId)")
+    && capture.includes("member?.name ?? '当前成员'")
+    && knowledge.includes('onCaptureDrug(selectedMember?.id)')
+    && shelf.includes("onOpenCapture('drug_box', memberId)");
+})());
+check(107, 'P0-07 零化验文案统一：首页无记录不显示指标平稳；成人摘要无记录显示暂无检验记录；宝宝速览不再出现「可用」', (() => {
+  const dadSummary = buildFollowUpSummary(dad, [], [], [], { now: NOW });
+  const shelf = readFileSync(fileURLToPath(new URL('../src/pages/ShelfHome.tsx', import.meta.url)), 'utf8');
+  const babyLogs = [
+    { id: 'f_apap', memberId: 'm_baby', medClass: 'acetaminophen', medName: '泰诺林', takenAt: new Date(NOW.getTime() - 8 * 3600000).toISOString() },
+    { id: 'f_ibu', memberId: 'm_baby', medClass: 'ibuprofen', medName: '美林', takenAt: new Date(NOW.getTime() - 2 * 3600000).toISOString() },
+  ];
+  const babySummary = buildFollowUpSummary(baby, [], [], [], { now: NOW, feverLogs: babyLogs });
+  return dadSummary.sceneHeadline === '暂无检验记录'
+    && !dadSummary.sceneHeadline.includes('平稳')
+    && shelf.includes("summary.labCount === 0") && shelf.includes("'暂无检验记录'")
+    && babySummary.sceneHeadline.includes('未触发间隔/次数锁（不代表适合服用）')
+    && !babySummary.sceneHeadline.includes('可用')
+    && !/·可用/.test(readFileSync(fileURLToPath(new URL('../src/engine/snapshotBuilder.ts', import.meta.url)), 'utf8'));
+})());
+check(108, 'P0-08 姓名脱敏增强：无冒号「姓名 测试者」与带空格「姓名：测 试 者」均完整脱敏，且不吞后续字段', (() => {
+  const a = redactPii('姓名 测试者 性别 男');
+  const b = redactPii('姓名：测 试 者 年龄 6岁');
+  const c = redactPii('姓名：张三 性别：男');
+  return !a.includes('测试者') && a.includes('姓名 [已脱敏]') && a.includes('性别 男')
+    && !b.includes('测') && b.includes('姓名：[已脱敏]') && b.includes('年龄 6岁')
+    && c.includes('姓名：[已脱敏]') && c.includes('性别：男');
+})());
+check(109, 'P0-08 遮罩状态动态按钮文案：未涂抹明确提示确认隐私，涂抹后才显示已涂抹隐私遮罩', (() => {
+  const capture = readFileSync(fileURLToPath(new URL('../src/pages/CaptureFlow.tsx', import.meta.url)), 'utf8');
+  const canvas = readFileSync(fileURLToPath(new URL('../src/components/PiiRedactCanvas.tsx', import.meta.url)), 'utf8');
+  return canvas.includes('onMaskedChange')
+    && capture.includes('hasMask')
+    && capture.includes('开始识别（未涂抹遮罩，上传前请确认不含隐私）')
+    && capture.includes('开始识别（已涂抹隐私遮罩）')
+    && capture.includes('开始批量提取（未涂抹遮罩，上传前请确认不含隐私）')
+    && capture.includes('开始批量提取（已涂抹隐私遮罩）');
+})());
+check(110, 'P0 收口：CaptureFlow 未匹配白名单明确提示不在本地规则库；源码保留原 97 条既有回归口径', (() => {
+  const capture = readFileSync(fileURLToPath(new URL('../src/pages/CaptureFlow.tsx', import.meta.url)), 'utf8');
+  const verify = readFileSync(fileURLToPath(new URL('../scripts/verify_rules.mjs', import.meta.url)), 'utf8');
+  return capture.includes('DRUG_RULE_UNMATCHED_TEXT')
+    && capture.includes('data-drug-unmatched')
+    && capture.includes('未匹配不代表已通过安全检查')
+    && verify.includes('check(1,') && verify.includes('check(97,');
 })());
 
 console.log('----------------------------------------');

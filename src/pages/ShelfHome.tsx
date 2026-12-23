@@ -16,6 +16,7 @@ import {
   buildDeterministicSnapshot,
   computeMedStats,
 } from '../engine/snapshotBuilder';
+import { deriveMedDiscrepancies } from '../engine/reconcileEngine';
 import { evaluateAntipyreticGuard } from '../engine/pediatricGuard';
 import type { CaptureDocType } from '../services/aiClient';
 import type { Gender, MemberPouch } from '../types';
@@ -25,7 +26,9 @@ interface ShelfHomeProps {
   ready: boolean;
   onOpenPouch: (memberId: string) => void;
   onMembersChanged: () => void | Promise<void>;
-  onOpenCapture?: (docType: CaptureDocType) => void;
+  onOpenCapture?: (docType: CaptureDocType, memberId?: string) => void;
+  /** P1-01：首页「复诊前最后一问」入口 → 直接切到该成员并进入「去医院」对账页。 */
+  onOpenReconcile?: (memberId: string) => void;
   /** V5.1 P1-1：查药抽屉成员切换 → 右栏透视台同步。 */
   onMemberChange?: (memberId: string) => void;
 }
@@ -34,7 +37,17 @@ interface PouchSummary {
   pendingMeds: number;
   abnormal: number;
   rising: number;
+  labCount: number;
   dietaryCount: number;
+}
+
+/** P1-01：首页卡片「复诊前最后一问」入口数据（待核对 / 自述同服）。 */
+interface ReconEntry {
+  count: number;
+  activeBrand: string;
+  purchaseBrand: string;
+  ingredient: string;
+  takingBoth: boolean;
 }
 
 const themes: Record<
@@ -95,6 +108,7 @@ function buildPouchSummary(
     rising: snapshot.trendAlerts.filter(
       (trend) => trend.trendAlert === 'rising_toward_limit',
     ).length,
+    labCount: labs.length,
     dietaryCount: snapshot.dietaryWarnings.length,
   };
 }
@@ -431,9 +445,13 @@ export default function ShelfHome({
   onOpenPouch,
   onMembersChanged,
   onOpenCapture,
+  onOpenReconcile,
   onMemberChange,
 }: ShelfHomeProps) {
   const [summaries, setSummaries] = useState<Record<string, PouchSummary>>({});
+  const [reconEntries, setReconEntries] = useState<Record<string, ReconEntry>>(
+    {},
+  );
   const [vaccineBadges, setVaccineBadges] = useState<Record<string, number>>({});
   const [coolingBadges, setCoolingBadges] = useState<Record<string, boolean>>({});
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -445,14 +463,24 @@ export default function ShelfHome({
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [meds, labs, upcomingVaccines, feverLogs] = await Promise.all([
+      const [
+        meds,
+        labs,
+        visits,
+        reconRecords,
+        upcomingVaccines,
+        feverLogs,
+      ] = await Promise.all([
         db.medications.toArray(),
         db.labRecords.toArray(),
+        db.visits.toArray(),
+        db.medReconciliations.toArray(),
         db.vaccines.where('status').equals('upcoming').toArray(),
         db.feverMedLogs.toArray(),
       ]);
       if (cancelled) return;
       const next: Record<string, PouchSummary> = {};
+      const reconNext: Record<string, ReconEntry> = {};
       const badges: Record<string, number> = {};
       const cooling: Record<string, boolean> = {};
       const nowIso = new Date().toISOString();
@@ -469,6 +497,26 @@ export default function ShelfHome({
           meds.filter((med) => med.memberId === member.id),
           labs.filter((lab) => lab.memberId === member.id),
         );
+        // P1-01：与去医院对账/右侧透视台共用同一推导函数，首页直接露出「复诊前最后一问」
+        const memberRecon = deriveMedDiscrepancies(
+          meds,
+          visits,
+          reconRecords,
+          member.id,
+        );
+        if (memberRecon.length > 0) {
+          const first = memberRecon[0];
+          const cleanBrand = (name: string) => name.replace(/（.*）$/, '');
+          reconNext[member.id] = {
+            count: memberRecon.length,
+            activeBrand: cleanBrand(first.active.drugName),
+            purchaseBrand: cleanBrand(first.purchase.drugName),
+            ingredient: first.activeIngredient,
+            takingBoth: memberRecon.some(
+              (pair) => pair.status === 'taking_both',
+            ),
+          };
+        }
         if (year - member.birthYear < 14) {
           const memberLogs = feverLogs.filter(
             (log) => log.memberId === member.id,
@@ -490,6 +538,7 @@ export default function ShelfHome({
         }
       }
       setSummaries(next);
+      setReconEntries(reconNext);
       setVaccineBadges(badges);
       setCoolingBadges(cooling);
     })();
@@ -570,8 +619,10 @@ export default function ShelfHome({
               pendingMeds: 0,
               abnormal: 0,
               rising: 0,
+              labCount: 0,
               dietaryCount: 0,
             };
+            const reconEntry = reconEntries[member.id];
             const age = currentYear - member.birthYear;
             return (
               <li key={member.id}>
@@ -581,11 +632,18 @@ export default function ShelfHome({
                   >
                     {member.relation || '家人'}
                   </div>
-                  <button
-                    type="button"
+                  <div
+                    role="button"
+                    tabIndex={0}
                     data-pouch-card
                     onClick={() => onOpenPouch(member.id)}
-                    className={`block w-full rounded-3xl rounded-tl-lg bg-gradient-to-br p-4 pr-12 text-left shadow-[0_2px_10px_-4px_rgba(15,23,42,0.18)] ring-1 ring-slate-900/5 transition-shadow active:shadow-[0_3px_14px_-4px_rgba(15,23,42,0.26)] ${theme.card}`}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        onOpenPouch(member.id);
+                      }
+                    }}
+                    className={`block w-full cursor-pointer rounded-3xl rounded-tl-lg bg-gradient-to-br p-4 pr-12 text-left shadow-[0_2px_10px_-4px_rgba(15,23,42,0.18)] ring-1 ring-slate-900/5 transition-shadow active:shadow-[0_3px_14px_-4px_rgba(15,23,42,0.26)] ${theme.card}`}
                   >
                     <div className="flex min-w-0 items-center gap-1.5">
                       <span className="truncate text-lg font-bold text-slate-900">
@@ -674,11 +732,62 @@ export default function ShelfHome({
                           )}
                           {summary.abnormal === 0 && summary.rising === 0 && (
                             <span className="rounded-full bg-white/60 px-2 py-0.5 text-slate-500 ring-1 ring-slate-300/50">
-                              指标平稳
+                              {summary.labCount === 0
+                                ? '暂无检验记录'
+                                : '指标平稳'}
                             </span>
                           )}
                     </div>
-                  </button>
+                    {reconEntry && (
+                      <div
+                        data-recon-entry
+                        data-recon-entry-state={
+                          reconEntry.takingBoth ? 'taking_both' : 'pending'
+                        }
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onOpenReconcile?.(member.id);
+                        }}
+                        className={`mt-2.5 flex items-center justify-between gap-2 rounded-2xl px-3 py-2 text-left ring-1 ${
+                          reconEntry.takingBoth
+                            ? 'bg-red-50/95 ring-red-200'
+                            : 'bg-white/85 ring-teal-200/80'
+                        }`}
+                      >
+                        <span className="min-w-0 flex-1 text-[11px] font-medium leading-4 text-slate-700">
+                          <span
+                            className={
+                              reconEntry.takingBoth
+                                ? 'font-bold text-red-700'
+                                : 'font-bold text-teal-700'
+                            }
+                          >
+                            {reconEntry.count} 笔用药待复诊前核对
+                          </span>
+                          ：在服 {reconEntry.activeBrand} × 医保购药{' '}
+                          {reconEntry.purchaseBrand}
+                          {reconEntry.takingBoth && (
+                            <span className="block text-[10px] font-semibold text-red-600">
+                              🔴 家属自述两种都在吃，疑似重复成分，优先核对
+                            </span>
+                          )}
+                        </span>
+                        <button
+                          type="button"
+                          data-recon-jump
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onOpenReconcile?.(member.id);
+                          }}
+                          className={`flex h-8 shrink-0 items-center rounded-xl px-2.5 text-[11px] font-bold text-white shadow-sm active:opacity-90 ${
+                            reconEntry.takingBoth ? 'bg-red-600' : 'bg-teal-600'
+                          }`}
+                        >
+                          立即核对 →
+                        </button>
+                      </div>
+                    )}
+                  </div>
                   <button
                     type="button"
                     onClick={() => setEditor({ member })}
@@ -718,9 +827,9 @@ export default function ShelfHome({
           onMemberChange={onMemberChange}
           onCaptureDrug={
             onOpenCapture
-              ? () => {
+              ? (memberId) => {
                   setKnowledgeOpen(false);
-                  onOpenCapture('drug_box');
+                  onOpenCapture('drug_box', memberId);
                 }
               : undefined
           }

@@ -472,6 +472,7 @@ export async function importBackup(
       db.followUpPhotos,
       db.medReconciliations,
       db.followUpDrafts,
+      db.appSettings,
     ],
     async () => {
       const members = await mergeRows(
@@ -539,6 +540,8 @@ export async function importBackup(
           skipped: bundle.followUpDrafts.length - missing.length,
         };
       }
+      // P0-05：空库导入加密备份成功后清除「已清空」标记，保持原有恢复流程可用
+      await db.appSettings.delete('userClearedDemo');
       const parts = [
         members,
         visits,

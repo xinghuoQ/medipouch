@@ -5,7 +5,7 @@
  * - 源记录变化或新购药到达时绝不继承旧确认，一律回到 unconfirmed；
  * - 严格区分 unconfirmed（用户未操作）与 unsure（家属明确选「不清楚」）。
  */
-import drugDb from '../data/drugRulesDb.json';
+import { resolveDrugEntry } from './cdssChecker';
 import type {
   MedReconciliationRecord,
   MedicationRecord,
@@ -44,14 +44,11 @@ export interface ReconciliationHandoverOutput {
   summaryLine: string;
 }
 
-/** 成分缺失时按 genericName / brandName 从药品规则库回填（不写回原记录）。 */
+/** 成分缺失时按 brandName / genericName 从药品规则库回填（P0-02：兼容规格/包装/括号）。 */
 function resolveIngredients(med: MedicationRecord): string[] {
   if (med.activeIngredients?.length) return med.activeIngredients;
-  const rule = drugDb.drugs.find(
-    (drug) =>
-      drug.genericName === med.genericName ||
-      drug.brandNames.includes(med.brandName),
-  );
+  const rule =
+    resolveDrugEntry(med.brandName) ?? resolveDrugEntry(med.genericName);
   return rule?.activeIngredients ?? [];
 }
 

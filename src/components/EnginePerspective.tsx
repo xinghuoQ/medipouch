@@ -129,6 +129,11 @@ export default function EnginePerspective({
     [member, labs, meds],
   );
 
+  const takingBothPairs = useMemo(
+    () => reconPairs.filter((pair) => pair.status === 'taking_both'),
+    [reconPairs],
+  );
+
   const medStats = useMemo(
     () => (snapshot ? computeMedStats(meds) : null),
     [snapshot, meds],
@@ -320,7 +325,7 @@ export default function EnginePerspective({
   return (
     <aside
       data-engine-panel
-      className="hidden w-[380px] shrink-0 lg:block"
+      className="hidden w-[400px] shrink-0 lg:block"
       aria-label="确定性引擎实时透视台"
     >
       <div className="sticky top-6 overflow-hidden rounded-3xl bg-white shadow-[0_8px_40px_rgba(15,23,42,0.08)] ring-1 ring-slate-200/70">
@@ -333,7 +338,13 @@ export default function EnginePerspective({
               <h2 className="text-sm font-bold text-slate-900">
                 确定性引擎实时透视台
               </h2>
-              <p className="text-[10px] font-medium text-teal-700">
+              <p
+                data-engine-subtitle
+                className="text-[10px] font-semibold text-teal-700"
+              >
+                家医袋如何得出这个结论
+              </p>
+              <p className="text-[10px] font-medium text-slate-400">
                 确定性规则前置 · 白名单证据约束
               </p>
             </div>
@@ -369,10 +380,15 @@ export default function EnginePerspective({
             ) : snapshot ? (
               <>
                 <section className="mt-4">
-                  <h3 className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
-                    <Activity size={14} className="text-teal-600" />
-                    DeterministicSnapshot 关键指标
-                  </h3>
+                  <div>
+                    <h3 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
+                      <Activity size={14} className="text-teal-600" />
+                      当前档案分析
+                    </h3>
+                    <p className="mt-0.5 pl-5 text-[9.5px] font-semibold tracking-wide text-slate-400">
+                      DeterministicSnapshot
+                    </p>
+                  </div>
                   <div className="mt-2 grid grid-cols-2 gap-2">
                     <div className="rounded-xl bg-slate-50 p-2.5 ring-1 ring-slate-200/60">
                       <p className="text-[10px] text-slate-400">
@@ -448,21 +464,67 @@ export default function EnginePerspective({
                 </section>
 
                 <section className="mt-4">
-                  <h3 className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
-                    <ShieldAlert size={14} className="text-teal-600" />
-                    CDSS 用药安全规则
-                  </h3>
+                  <div>
+                    <h3 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
+                      <ShieldAlert size={14} className="text-teal-600" />
+                      用药安全检查
+                    </h3>
+                    <p className="mt-0.5 pl-5 text-[9.5px] font-semibold tracking-wide text-slate-400">
+                      CDSS
+                    </p>
+                  </div>
+                  {takingBothPairs.length > 0 && (
+                    <div
+                      role="alert"
+                      data-taking-both-alert
+                      className="mt-2 rounded-xl bg-red-50 px-3 py-2 ring-1 ring-red-200"
+                    >
+                      <p className="text-[11px] font-bold text-red-700">
+                        🔴 家属自述疑似重复用药，待医生核实
+                      </p>
+                      <p className="mt-0.5 text-[10px] leading-4 text-red-600">
+                        {takingBothPairs
+                          .map(
+                            (pair) =>
+                              `${pair.active.drugName} × ${pair.purchase.drugName}（同含${pair.activeIngredient}）`,
+                          )
+                          .join('；')}
+                        ，原始记录未改动，请医生优先核对。
+                      </p>
+                    </div>
+                  )}
                   <div className="mt-2 space-y-1.5">
                     {CDSS_RULES.map((rule) => {
-                      const hits = snapshot.medicationSafetyAlerts.filter(
+                      const baseHits = snapshot.medicationSafetyAlerts.filter(
                         (alert) => alert.type === rule.type,
                       );
+                      const ruleTakingBoth =
+                        rule.type === 'duplicate_ingredient' &&
+                        takingBothPairs.length > 0;
+                      // P0-04：对账自述「两种都在吃」等价于重复成分命中，右侧不得再显示绿色无冲突
+                      const hits = ruleTakingBoth
+                        ? [
+                            ...baseHits,
+                            ...takingBothPairs.map((pair) => ({
+                              type: 'duplicate_ingredient' as const,
+                              severity: 'critical' as const,
+                              title: '家属自述疑似重复用药，待医生核实',
+                              detail: `${pair.active.drugName} × ${pair.purchase.drugName}（同含${pair.activeIngredient}）`,
+                              conflictingDrugNames: [
+                                pair.active.drugName,
+                                pair.purchase.drugName,
+                              ],
+                              matchedIngredientOrClass: pair.activeIngredient,
+                            })),
+                          ]
+                        : baseHits;
                       const ok = hits.length === 0;
                       return (
                         <div
                           key={rule.type}
                           data-cdss-rule={rule.type}
                           data-cdss-status={ok ? 'pass' : 'hit'}
+                          data-cdss-taking-both={ruleTakingBoth ? 'true' : undefined}
                           className={`rounded-xl px-3 py-2 ring-1 ${
                             ok
                               ? 'bg-emerald-50/60 ring-emerald-100'
@@ -551,10 +613,15 @@ export default function EnginePerspective({
                 )}
 
                 <section className="mt-4" ref={ragSectionRef}>
-                  <h3 className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
-                    <BookOpenCheck size={14} className="text-teal-600" />
-                    端侧 RAG 指南库
-                  </h3>
+                  <div>
+                    <h3 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
+                      <BookOpenCheck size={14} className="text-teal-600" />
+                      本地医学证据库
+                    </h3>
+                    <p className="mt-0.5 pl-5 text-[9.5px] font-semibold tracking-wide text-slate-400">
+                      端侧 RAG
+                    </p>
+                  </div>
                   <div className="mt-2 rounded-xl bg-slate-50 px-3 py-2.5 ring-1 ring-slate-200/60">
                     <p className="flex items-center justify-between text-[11px] text-slate-600">
                       <span className="flex items-center gap-1.5">

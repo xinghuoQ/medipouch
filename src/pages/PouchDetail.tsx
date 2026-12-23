@@ -52,6 +52,8 @@ import {
   checkActiveMedications,
   collectSeniorRedLineWarnings,
 } from '../engine/cdssChecker';
+import IceCardOverlay from '../components/IceCardOverlay';
+import { deriveMedDiscrepancies } from '../engine/reconcileEngine';
 import type { CaptureDocType } from '../services/aiClient';
 import AiAssistantDrawer from '../components/AiAssistantDrawer';
 import KnowledgeLookupModal from '../components/KnowledgeLookupModal';
@@ -63,6 +65,7 @@ import type {
   LabRecord,
   LabStatus,
   MedicationRecord,
+  MedReconciliationRecord,
   MemberPouch,
   SymptomRecord,
   VisitRecord,
@@ -71,8 +74,7 @@ import type {
 interface PouchDetailProps {
   member: MemberPouch;
   onBack: () => void;
-  onOpenIce: () => void;
-  onOpenCapture?: (docType: CaptureDocType) => void;
+  onOpenCapture?: (docType: CaptureDocType, memberId?: string) => void;
 }
 
 type TabKey = 'timeline' | 'labs' | 'meds';
@@ -856,10 +858,10 @@ function MedEfficacyModal({
 export default function PouchDetail({
   member,
   onBack,
-  onOpenIce,
   onOpenCapture,
 }: PouchDetailProps) {
   const [tab, setTab] = useState<TabKey>('timeline');
+  const [iceOpen, setIceOpen] = useState(false);
   const [visits, setVisits] = useState<VisitRecord[]>([]);
   const [labs, setLabs] = useState<LabRecord[]>([]);
   const [meds, setMeds] = useState<MedicationRecord[]>([]);
@@ -885,17 +887,22 @@ export default function PouchDetail({
   const [medEditor, setMedEditor] = useState<MedicationRecord | null>(null);
   const [medDeleteTarget, setMedDeleteTarget] =
     useState<MedicationRecord | null>(null);
+  const [reconRecords, setReconRecords] = useState<MedReconciliationRecord[]>([]);
+  const [medicareResumeTarget, setMedicareResumeTarget] =
+    useState<MedicationRecord | null>(null);
 
   const age = new Date().getFullYear() - member.birthYear;
   const isPediatric = age < 14;
 
   const load = useCallback(async () => {
-    const [visitList, labList, medList, symptomList] = await Promise.all([
-      db.visits.where('memberId').equals(member.id).toArray(),
-      db.labRecords.where('memberId').equals(member.id).toArray(),
-      db.medications.where('memberId').equals(member.id).toArray(),
-      db.symptoms.where('memberId').equals(member.id).toArray(),
-    ]);
+    const [visitList, labList, medList, symptomList, reconList] =
+      await Promise.all([
+        db.visits.where('memberId').equals(member.id).toArray(),
+        db.labRecords.where('memberId').equals(member.id).toArray(),
+        db.medications.where('memberId').equals(member.id).toArray(),
+        db.symptoms.where('memberId').equals(member.id).toArray(),
+        db.medReconciliations.where('memberId').equals(member.id).toArray(),
+      ]);
     visitList.sort((a, b) => b.visitDate.localeCompare(a.visitDate));
     labList.sort((a, b) => b.testDate.localeCompare(a.testDate));
     symptomList.sort((a, b) => b.recordedAt.localeCompare(a.recordedAt));
@@ -908,6 +915,7 @@ export default function PouchDetail({
     setLabs(labList);
     setMeds(medList);
     setSymptoms(symptomList);
+    setReconRecords(reconList);
     setLoading(false);
   }, [member.id]);
 
@@ -976,6 +984,24 @@ export default function PouchDetail({
   const stoppedMeds = useMemo(
     () => meds.filter((med) => !med.isActive),
     [meds],
+  );
+  // P0-04：区分手动停用药与医保历史购药，避免医保购药未经核对一键复活
+  const stoppedManualMeds = useMemo(
+    () => stoppedMeds.filter((med) => med.sourceType !== 'medicare_import'),
+    [stoppedMeds],
+  );
+  const medicareHistoryMeds = useMemo(
+    () => stoppedMeds.filter((med) => med.sourceType === 'medicare_import'),
+    [stoppedMeds],
+  );
+  // P0-04：与右侧透视台/复诊摘要共用同一对账推导（只读原始记录，确认态来自 medReconciliations）
+  const reconPairs = useMemo(
+    () => deriveMedDiscrepancies(meds, visits, reconRecords, member.id),
+    [meds, visits, reconRecords, member.id],
+  );
+  const takingBothPairs = useMemo(
+    () => reconPairs.filter((pair) => pair.status === 'taking_both'),
+    [reconPairs],
   );
 
   const aiSnapshot = useMemo(
@@ -1094,6 +1120,13 @@ export default function PouchDetail({
         return next;
       }),
     );
+  };
+
+  /** P0-04：医保历史购药须经二次确认后才可恢复在服，避免未经核对一键复活。 */
+  const handleConfirmResumeMedicare = async () => {
+    if (!medicareResumeTarget) return;
+    await handleResumeMed(medicareResumeTarget);
+    setMedicareResumeTarget(null);
   };
 
   /** P0-1 删除（误录）：药品记录与未来打卡排程一并删除，不可恢复。 */
@@ -1248,7 +1281,8 @@ export default function PouchDetail({
           </button>
           <button
             type="button"
-            onClick={onOpenIce}
+            onClick={() => setIceOpen(true)}
+            data-open-ice
             className="flex h-11 shrink-0 items-center gap-1 rounded-xl bg-red-600 px-2.5 text-xs font-semibold text-white shadow-sm shadow-red-600/30 ring-2 ring-white active:bg-red-700"
           >
             <HeartPulse size={15} />
@@ -1318,9 +1352,9 @@ export default function PouchDetail({
           }}
           onCaptureDrug={
             onOpenCapture
-              ? () => {
+              ? (targetMemberId) => {
                   setKnowledgeOpen(false);
-                  onOpenCapture('drug_box');
+                  onOpenCapture('drug_box', targetMemberId ?? member.id);
                 }
               : undefined
           }
@@ -1639,7 +1673,9 @@ export default function PouchDetail({
                             </p>
                             {item.refRangeText && (
                               <p className="text-[10px] text-slate-400">
-                                参考 {item.refRangeText} {item.unit}
+                                {item.unitNote
+                                  ? item.unitNote
+                                  : `参考 ${item.refRangeText} ${item.unit}`}
                               </p>
                             )}
                           </div>
@@ -1718,6 +1754,30 @@ export default function PouchDetail({
           )}
 
           {isPediatric && <PediatricPanel member={member} />}
+
+          {takingBothPairs.length > 0 && (
+            <div
+              role="alert"
+              data-med-taking-both
+              className="mt-2 rounded-2xl bg-red-50 p-4 ring-1 ring-red-200"
+            >
+              <h3 className="text-sm font-bold text-red-700">
+                🔴 家属自述疑似重复用药，待医生核实
+              </h3>
+              <ul className="mt-1 space-y-1 text-xs leading-5 text-red-700">
+                {takingBothPairs.map((pair) => (
+                  <li key={pair.id}>
+                    · 家属自述同时服用「{pair.active.drugName}」与「
+                    {pair.purchase.drugName}」（同含{pair.activeIngredient}），
+                    原始记录未改动，请本次复诊优先核对。
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-1.5 text-[10px] text-red-500">
+                该提示来自复诊前用药对账自述，不代表已确认重复用药，请医生核实。
+              </p>
+            </div>
+          )}
 
           {medSafetyAlerts.length > 0 && (
             <div
@@ -1992,16 +2052,16 @@ export default function PouchDetail({
             </p>
           </div>
 
-          {stoppedMeds.length > 0 && (
+          {stoppedManualMeds.length > 0 && (
             <div className="mt-3" data-stopped-meds>
               <h3 className={`font-semibold ${sectionTitle}`}>
-                已停用（{stoppedMeds.length}）
+                已停用（{stoppedManualMeds.length}）
               </h3>
               <p className="mt-1 text-[10px] text-slate-400">
                 已停用药物不参与 DDI、饮食禁忌、今日待服与服药率统计；历史服药/就诊记录保留
               </p>
               <ul className="mt-2 space-y-2">
-                {stoppedMeds.map((med) => (
+                {stoppedManualMeds.map((med) => (
                   <li
                     key={med.id}
                     className="rounded-2xl bg-slate-50 p-3 ring-1 ring-slate-200/70"
@@ -2032,6 +2092,64 @@ export default function PouchDetail({
                         className="flex min-h-11 items-center rounded-xl bg-teal-50 px-3 text-xs font-medium text-teal-700 ring-1 ring-teal-200 active:bg-teal-100"
                       >
                         恢复在服
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMedDeleteTarget(med)}
+                        data-med-delete={med.id}
+                        className="flex min-h-11 items-center gap-1 rounded-xl bg-red-50 px-3 text-xs font-medium text-red-600 ring-1 ring-red-200 active:bg-red-100"
+                      >
+                        <Trash2 size={13} />
+                        删除
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {medicareHistoryMeds.length > 0 && (
+            <div className="mt-3" data-medicare-history>
+              <h3 className={`font-semibold ${sectionTitle}`}>
+                医保历史购药（非在服 · {medicareHistoryMeds.length}）
+              </h3>
+              <p className="mt-1 text-[10px] text-slate-400">
+                医保历史购药记录不代表当前正在服用；请先完成复诊前用药对账，恢复在服需二次确认
+              </p>
+              <ul className="mt-2 space-y-2">
+                {medicareHistoryMeds.map((med) => (
+                  <li
+                    key={med.id}
+                    className="rounded-2xl bg-amber-50/60 p-3 ring-1 ring-amber-200/70"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-slate-600">
+                          {med.brandName}
+                        </p>
+                        <p className="truncate text-[11px] text-slate-400">
+                          {med.genericName}
+                        </p>
+                      </div>
+                      <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-800">
+                        医保购药 · 非在服
+                      </span>
+                    </div>
+                    {med.startDate && (
+                      <p className="mt-1 text-[11px] text-slate-400">
+                        购药日期：{med.startDate}
+                        {med.course ? ` · ${med.course}` : ''}
+                      </p>
+                    )}
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setMedicareResumeTarget(med)}
+                        data-medicare-resume={med.id}
+                        className="flex min-h-11 items-center rounded-xl bg-white px-3 text-xs font-medium text-amber-800 ring-1 ring-amber-200 active:bg-amber-50"
+                      >
+                        核对后恢复在服
                       </button>
                       <button
                         type="button"
@@ -2151,6 +2269,44 @@ export default function PouchDetail({
                 className="h-11 flex-1 rounded-2xl bg-red-600 text-sm font-semibold text-white"
               >
                 删除
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {medicareResumeTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-6 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="确认恢复医保购药为在服"
+          data-medicare-resume-dialog
+        >
+          <div className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-2xl">
+            <h3 className="text-base font-semibold text-slate-900">
+              确认将「{medicareResumeTarget.brandName}」恢复为在服？
+            </h3>
+            <p className="mt-1 text-xs leading-5 text-slate-500">
+              该记录来自医保历史购药，买过不等于在吃。请先与医生/药师核对当前实际用药，
+              确认仍在服用后再恢复在服；原始购药记录不会被修改。
+            </p>
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setMedicareResumeTarget(null)}
+                data-medicare-resume-cancel
+                className="h-11 flex-1 rounded-2xl bg-slate-100 text-sm font-medium text-slate-600"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmResumeMedicare()}
+                data-medicare-resume-confirm
+                className="h-11 flex-1 rounded-2xl bg-teal-600 text-sm font-semibold text-white"
+              >
+                已核对，恢复在服
               </button>
             </div>
           </div>
@@ -2295,6 +2451,14 @@ export default function PouchDetail({
             className="max-h-full max-w-full rounded-xl object-contain"
           />
         </div>
+      )}
+
+      {iceOpen && (
+        <IceCardOverlay
+          member={member}
+          medications={meds}
+          onClose={() => setIceOpen(false)}
+        />
       )}
     </main>
   );
