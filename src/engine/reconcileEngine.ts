@@ -5,7 +5,11 @@
  * - 源记录变化或新购药到达时绝不继承旧确认，一律回到 unconfirmed；
  * - 严格区分 unconfirmed（用户未操作）与 unsure（家属明确选「不清楚」）。
  */
-import { resolveDrugEntry } from './cdssChecker';
+import {
+  mergeIngredientLists,
+  normalizeIngredientName,
+  resolveDrugEntry,
+} from './cdssChecker';
 import type {
   MedReconciliationRecord,
   MedicationRecord,
@@ -44,12 +48,11 @@ export interface ReconciliationHandoverOutput {
   summaryLine: string;
 }
 
-/** 成分缺失时按 brandName / genericName 从药品规则库回填（P0-02：兼容规格/包装/括号）。 */
+/** P0-01：规则库标准成分与用户输入成分合并去重并按盐基/剂型归一（兼容规格/包装/括号）。 */
 function resolveIngredients(med: MedicationRecord): string[] {
-  if (med.activeIngredients?.length) return med.activeIngredients;
   const rule =
     resolveDrugEntry(med.brandName) ?? resolveDrugEntry(med.genericName);
-  return rule?.activeIngredients ?? [];
+  return mergeIngredientLists(rule?.activeIngredients, med.activeIngredients);
 }
 
 export function buildReconciliationId(
@@ -138,10 +141,14 @@ export function deriveMedDiscrepancies(
       if (active.id === purchase.id) continue;
       if (active.brandName === purchase.brandName) continue;
       const activeIngredients = resolveIngredients(active);
-      const purchaseIngredients = new Set(resolveIngredients(purchase));
-      const shared = activeIngredients.filter((item) =>
-        purchaseIngredients.has(item),
-      );
+      const purchaseIngredients = resolveIngredients(purchase).map((item) => ({
+        item,
+        key: normalizeIngredientName(item),
+      }));
+      const shared = activeIngredients.filter((item) => {
+        const key = normalizeIngredientName(item);
+        return purchaseIngredients.some((purchaseItem) => purchaseItem.key === key);
+      });
       for (const ingredient of shared) {
         const id = buildReconciliationId(
           memberId,

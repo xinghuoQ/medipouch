@@ -41,6 +41,146 @@ const ddiPairs = (drugDb as { ddiPairs: DdiPair[] }).ddiPairs;
 export const DRUG_RULE_UNMATCHED_TEXT =
   '不在本地规则库内，尚未完成自动冲突核对';
 
+/** P0-01：活性成分盐基/剂型归一（如苯磺酸氨氯地平→氨氯地平、阿托伐他汀钙片→阿托伐他汀）。 */
+const INGREDIENT_FORM_SUFFIXES = [
+  '缓释片',
+  '控释片',
+  '分散片',
+  '肠溶片',
+  '薄膜衣片',
+  '咀嚼片',
+  '口崩片',
+  '泡腾片',
+  '缓释胶囊',
+  '控释胶囊',
+  '肠溶胶囊',
+  '胶囊剂',
+  '颗粒剂',
+  '片剂',
+  '口服溶液',
+  '口服液',
+  '混悬液',
+  '混悬滴剂',
+  '滴眼液',
+  '滴耳液',
+  '滴鼻液',
+  '注射液',
+  '注射剂',
+  '气雾剂',
+  '喷雾剂',
+  '吸入剂',
+  '软膏剂',
+  '乳膏剂',
+  '凝胶剂',
+  '贴剂',
+  '贴片',
+  '栓剂',
+  '丸剂',
+  '散剂',
+  '糖浆',
+  '滴剂',
+  '胶囊',
+  '颗粒',
+  '软膏',
+  '乳膏',
+  '凝胶',
+  '片',
+  '粒',
+  '丸',
+  '散',
+  '贴',
+  '栓',
+];
+
+const INGREDIENT_SALT_PREFIXES = [
+  '苯磺酸',
+  '马来酸',
+  '富马酸',
+  '氢溴酸',
+  '甲磺酸',
+  '门冬氨酸',
+  '葡萄糖酸',
+  '双羟萘酸',
+  '枸橼酸',
+  '柠檬酸',
+  '酒石酸',
+  '琥珀酸',
+  '谷氨酸',
+  '醋酸盐',
+  '盐酸',
+  '硫酸',
+  '磷酸',
+  '硝酸',
+  '乳酸',
+  '醋酸',
+  '乙酸',
+];
+
+const INGREDIENT_SALT_SUFFIXES = [
+  '盐酸盐',
+  '马来酸盐',
+  '硫酸盐',
+  '苯磺酸盐',
+  '二钠',
+  '三钠',
+  '二钾',
+  '钙',
+  '钠',
+  '钾',
+  '镁',
+  '锌',
+  '盐',
+];
+
+export function normalizeIngredientName(raw: string): string {
+  let name = raw.trim().toLowerCase().replace(/\s+/g, '');
+  if (!name) return '';
+  let guard = 0;
+  let changed = true;
+  while (changed && guard < 8) {
+    changed = false;
+    guard += 1;
+    for (const suffix of INGREDIENT_FORM_SUFFIXES) {
+      if (name.endsWith(suffix) && name.length - suffix.length >= 2) {
+        name = name.slice(0, -suffix.length);
+        changed = true;
+        break;
+      }
+    }
+    for (const prefix of INGREDIENT_SALT_PREFIXES) {
+      if (name.startsWith(prefix) && name.length - prefix.length >= 2) {
+        name = name.slice(prefix.length);
+        changed = true;
+        break;
+      }
+    }
+    for (const suffix of INGREDIENT_SALT_SUFFIXES) {
+      if (name.endsWith(suffix) && name.length - suffix.length >= 2) {
+        name = name.slice(0, -suffix.length);
+        changed = true;
+        break;
+      }
+    }
+  }
+  return name;
+}
+
+/** P0-01：合并白名单标准成分与用户输入成分，并按盐基/剂型归一后去重（标准成分优先展示）。 */
+export function mergeIngredientLists(
+  ...lists: Array<readonly string[] | undefined | null>
+): string[] {
+  const byNormalized = new Map<string, string>();
+  for (const list of lists) {
+    for (const raw of list ?? []) {
+      const name = raw?.trim();
+      if (!name) continue;
+      const key = normalizeIngredientName(name) || name.toLowerCase();
+      if (!byNormalized.has(key)) byNormalized.set(key, name);
+    }
+  }
+  return [...byNormalized.values()];
+}
+
 export interface ParsedDrugName {
   raw: string;
   /** 去掉规格/包装与括号后的主文本（括号内外以空格连接）。 */
@@ -156,11 +296,16 @@ function normalizeAllergyClass(value: string): string {
 }
 
 function findDdi(a: string, b: string): DdiPair | undefined {
-  return ddiPairs.find(
-    (pair) =>
-      (pair.ingredientA === a && pair.ingredientB === b) ||
-      (pair.ingredientA === b && pair.ingredientB === a),
-  );
+  const normA = normalizeIngredientName(a);
+  const normB = normalizeIngredientName(b);
+  return ddiPairs.find((pair) => {
+    const pairA = normalizeIngredientName(pair.ingredientA);
+    const pairB = normalizeIngredientName(pair.ingredientB);
+    return (
+      (pairA === normA && pairB === normB) ||
+      (pairA === normB && pairB === normA)
+    );
+  });
 }
 
 /**
@@ -177,9 +322,11 @@ export function checkMedicationSafety(
   const entry =
     resolveDrugEntry(candidate.brandName) ??
     (candidate.genericName ? resolveDrugEntry(candidate.genericName) : undefined);
-  const ingredients = candidate.activeIngredients?.length
-    ? candidate.activeIngredients
-    : (entry?.activeIngredients ?? []);
+  // P0-01：标准成分与用户输入合并去重，不得被「苯磺酸氨氯地平」等盐基写法覆盖
+  const ingredients = mergeIngredientLists(
+    entry?.activeIngredients,
+    candidate.activeIngredients,
+  );
   const allergyClass = candidate.allergyClass ?? entry?.allergyClass ?? undefined;
   const candidateLabel =
     candidate.brandName || candidate.genericName || entry?.genericName || '新药';
@@ -205,28 +352,35 @@ export function checkMedicationSafety(
 
   for (const med of activeMeds) {
     if (!med.isActive) continue;
-    // P0-02：在用药成分缺失时也按规则库回填（兼容带规格/括号的记录药名）
-    const medIngredients = med.activeIngredients?.length
-      ? med.activeIngredients
-      : (resolveDrugEntry(med.brandName) ?? resolveDrugEntry(med.genericName))
-          ?.activeIngredients ?? [];
+    // P0-01：白名单标准成分 + 用户输入成分合并去重，盐基归一后比对
+    const medEntry =
+      resolveDrugEntry(med.brandName) ?? resolveDrugEntry(med.genericName);
+    const medIngredients = mergeIngredientLists(
+      medEntry?.activeIngredients,
+      med.activeIngredients,
+    );
 
     for (const ingredient of ingredients) {
-      if (medIngredients.includes(ingredient)) {
+      const normalized = normalizeIngredientName(ingredient);
+      const matchedIngredient = medIngredients.find(
+        (medIngredient) =>
+          normalizeIngredientName(medIngredient) === normalized,
+      );
+      if (matchedIngredient) {
         alerts.push({
           type: 'duplicate_ingredient',
           severity: 'critical',
-          title: `重复成分：${ingredient}`,
-          detail: `${candidateLabel} 与正在服用的 ${med.brandName}（${med.genericName}）均含「${ingredient}」，重复使用可能导致过量，请先咨询医生或药师。`,
+          title: `重复成分：${matchedIngredient}`,
+          detail: `${candidateLabel} 与正在服用的 ${med.brandName}（${med.genericName}）均含「${matchedIngredient}」，重复使用可能导致过量，请先咨询医生或药师。`,
           conflictingDrugNames: [candidateLabel, med.brandName],
-          matchedIngredientOrClass: ingredient,
+          matchedIngredientOrClass: matchedIngredient,
         });
       }
     }
 
     for (const a of ingredients) {
       for (const b of medIngredients) {
-        if (a === b) continue;
+        if (normalizeIngredientName(a) === normalizeIngredientName(b)) continue;
         const pair = findDdi(a, b);
         if (pair) {
           alerts.push({

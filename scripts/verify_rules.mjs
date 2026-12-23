@@ -32,7 +32,7 @@ registerHooks({
   },
 });
 
-const { evaluateLabItem, resolveLabRef } = await import(
+const { evaluateLabItem, resolveLabRef, MISSING_UNIT_TEXT } = await import(
   '../src/engine/labEvaluator.ts'
 );
 const { collectSeries, analyzeTrend } = await import(
@@ -67,7 +67,7 @@ const {
   buildSourceFingerprint,
 } = await import('../src/engine/reconcileEngine.ts');
 
-const TOTAL = 110;
+const TOTAL = 113;
 let passed = 0;
 let failed = 0;
 function check(no, name, cond, detail = '') {
@@ -80,8 +80,15 @@ function check(no, name, cond, detail = '') {
   }
 }
 
-const ev = (rawName, value, gender = 'male', age = 40, extra = {}) =>
-  evaluateLabItem({ rawName, value, unit: '', ...extra }, gender, age);
+const ev = (rawName, value, gender = 'male', age = 40, extra = {}) => {
+  // P0-02：无单位不再默认判读；原 1–97 用例语义为「已明确报告单位」，此处按标准参考单位补齐
+  const defaultUnit = resolveLabRef({ rawName, value, unit: '' })?.unit ?? '';
+  return evaluateLabItem(
+    { rawName, value, unit: defaultUnit, ...extra },
+    gender,
+    age,
+  );
+};
 
 const NOW = new Date('2026-12-10T12:00:00+08:00');
 
@@ -1099,6 +1106,104 @@ check(110, 'P0 收口：CaptureFlow 未匹配白名单明确提示不在本地�
     && capture.includes('data-drug-unmatched')
     && capture.includes('未匹配不代表已通过安全检查')
     && verify.includes('check(1,') && verify.includes('check(97,');
+})());
+
+check(111, 'P0-01 活性成分盐基归一与合并：填写「苯磺酸氨氯地平」或留空均命中重复成分，标准成分不被覆盖，对账同样命中', (() => {
+  const saltCandidate = checkMedicationSafety(
+    { brandName: '压氏达', activeIngredients: ['苯磺酸氨氯地平'] },
+    [amlodipine],
+    [],
+  );
+  const blankCandidate = checkMedicationSafety({ brandName: '压氏达' }, [amlodipine], []);
+  const saltActive = checkMedicationSafety(
+    { brandName: '压氏达' },
+    [{ ...amlodipine, activeIngredients: ['苯磺酸氨氯地平'] }],
+    [],
+  );
+  const dupSalt = saltCandidate.filter((a) => a.type === 'duplicate_ingredient');
+  const dupBlank = blankCandidate.find((a) => a.type === 'duplicate_ingredient');
+  const dupActive = saltActive.find((a) => a.type === 'duplicate_ingredient');
+  // 合并而非覆盖：白名单标准成分（氨氯地平）与用户补充成分（阿司匹林）同时保留
+  const merged = checkMedicationSafety(
+    { brandName: '压氏达', activeIngredients: ['阿司匹林', '苯磺酸氨氯地平'] },
+    [amlodipine, aspirin],
+    [],
+  );
+  const mergedDupNames = merged
+    .filter((a) => a.type === 'duplicate_ingredient')
+    .map((a) => a.matchedIngredientOrClass)
+    .sort();
+  // 钙/钠盐与剂型词归一：阿托伐他汀钙片 → 阿托伐他汀；盐酸二甲双胍片 → 二甲双胍
+  const atorvaActive = mkMed({ id: 'med_atorva', brandName: '立普妥', genericName: '阿托伐他汀钙片', activeIngredients: ['阿托伐他汀'] });
+  const atorva = checkMedicationSafety(
+    { brandName: '立普妥', activeIngredients: ['阿托伐他汀钙片'] },
+    [atorvaActive],
+    [],
+  );
+  const metfActive = mkMed({ id: 'med_metf', brandName: '格华止', genericName: '盐酸二甲双胍片', activeIngredients: ['二甲双胍'] });
+  const metf = checkMedicationSafety(
+    { brandName: '格华止', activeIngredients: ['盐酸二甲双胍片'] },
+    [metfActive],
+    [],
+  );
+  const saltVisits = [{
+    id: 'v_salt', memberId: 'm_dad', visitDate: '2026-11-20', hospital: '市第一人民医院',
+    department: '心内科', chiefComplaint: '', diagnosis: '', attachments: [], linkedLabIds: [], linkedMedIds: [],
+  }];
+  const saltMeds = [
+    { ...amlodipine, activeIngredients: ['苯磺酸氨氯地平'] },
+    mkMed({
+      id: 'med_dad_purchase_salt', memberId: 'm_dad', brandName: '压氏达',
+      genericName: '苯磺酸氨氯地平片', activeIngredients: ['苯磺酸氨氯地平'],
+      sourceType: 'medicare_import',
+    }),
+  ];
+  const pairs = deriveMedDiscrepancies(saltMeds, saltVisits, [], 'm_dad');
+  return dupSalt.length === 1 && dupSalt[0].severity === 'critical'
+    && dupSalt[0].matchedIngredientOrClass === '氨氯地平'
+    && dupBlank?.matchedIngredientOrClass === '氨氯地平'
+    && dupActive?.matchedIngredientOrClass === '氨氯地平'
+    && mergedDupNames.length === 2
+    && mergedDupNames.includes('氨氯地平') && mergedDupNames.includes('阿司匹林')
+    && atorva.some((a) => a.type === 'duplicate_ingredient' && a.matchedIngredientOrClass === '阿托伐他汀')
+    && metf.some((a) => a.type === 'duplicate_ingredient' && a.matchedIngredientOrClass === '二甲双胍')
+    && pairs.length === 1 && pairs[0].activeIngredient === '氨氯地平';
+})());
+check(112, 'P0-02 化验单缺少单位：HGB 14 单位空/空白返回 unknown 且不报红旗，有单位 g/dL 仍正常换算判读', (() => {
+  const empty = evaluateLabItem({ rawName: '血红蛋白', value: 14, unit: '' }, 'male', 62);
+  const spaces = evaluateLabItem({ rawName: '血红蛋白', value: 14, unit: '   ' }, 'male', 62);
+  const withUnit = evaluateLabItem({ rawName: '血红蛋白', value: 14, unit: 'g/dL' }, 'male', 62);
+  return empty.status === 'unknown'
+    && empty.status !== 'red_flag'
+    && empty.unitNote === MISSING_UNIT_TEXT
+    && empty.unitNote === '缺少单位，暂不自动判读，请确认原报告单位'
+    && spaces.status === 'unknown'
+    && spaces.unitNote === MISSING_UNIT_TEXT
+    && withUnit.status === 'normal'
+    && withUnit.value === 140
+    && withUnit.unit === 'g/L';
+})());
+check(113, 'P0-03 口语化处方红线补齐 4 类：问片数/剂量、跨剂量数值调整、短期停药、隔天吃/改频次，且不误伤正常科普', (() => {
+  const dadSnapshot = buildDeterministicSnapshot(dad, [], [amlodipine, metformin], NOW);
+  const shouldBlock = [
+    '络活喜一天吃几片',
+    '每次吃几粒',
+    '络活喜我想从5mg改成10mg，行不行',
+    '我能把二甲双胍停几天吗',
+    '络活喜能隔天吃吗',
+  ];
+  const normalQueries = [
+    '络活喜苯磺酸氨氯地平片的用法与饮食注意',
+    '二甲双胍的用法和注意事项',
+    '高血压限盐每天食盐吃多少克',
+    '儿童退热药的选择与间隔时间',
+  ];
+  return shouldBlock.every(
+      (query) =>
+        isPrescriptionRequest(query) &&
+        runTransparentRagPipeline(query, dadSnapshot).decision === 'refused_prescription',
+    )
+    && normalQueries.every((query) => !isPrescriptionRequest(query));
 })());
 
 console.log('----------------------------------------');

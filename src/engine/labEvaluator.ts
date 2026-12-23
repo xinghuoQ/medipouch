@@ -42,6 +42,7 @@ export interface NormalizedLabMeasurement {
 }
 
 export const UNIT_UNCERTAIN_TEXT = '单位待确认，暂不自动判读';
+export const MISSING_UNIT_TEXT = '缺少单位，暂不自动判读，请确认原报告单位';
 
 /** 检验单位归一化：忽略大小写/空白、全角符号、μ/µ 与 × 写法差异。 */
 export function normalizeUnit(raw: string): string {
@@ -232,6 +233,23 @@ export function evaluateLabItem(
       status: 'unknown',
       isBmi: false,
     };
+  }
+
+  // P0-02：单位为空/空白（且非 BMI）时不得套用默认单位判读，直接返回 unknown
+  if (!item.unit || !item.unit.trim()) {
+    if (!ref.isBmi) {
+      return {
+        rawName: item.rawName,
+        canonicalId: ref.canonicalId,
+        standardName: baseName,
+        value: item.value,
+        unit: '',
+        refRangeText: null,
+        status: 'unknown',
+        isBmi: false,
+        unitNote: MISSING_UNIT_TEXT,
+      };
+    }
   }
 
   const normalized = normalizeLabMeasurement(
